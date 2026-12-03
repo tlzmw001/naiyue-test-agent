@@ -185,6 +185,7 @@ export default function CloudTaskDetail({ api, sid, binding, active, metadataFre
       {!observation.loading && !observation.rows.length && <p className={styles.note}>暂无已保存消息。</p>}
       <Conversation messages={observation.rows.map(messageRow)} compacted={false} toolStates={liveTools(observation.snapshot?.live)}
         contentScope={`${api.projectId}:${sid}:${binding.binding_id}:${thread ?? ''}`}
+        loadToolCalls={(row, signal) => observation.content(raw.get(row.id) as CloudMessage, 'tool_calls', signal)}
         loadContent={(row, signal) => observation.content(raw.get(row.id) as CloudMessage, 'content', signal)}
         loadReasoning={async row => { const text = await observation.content(raw.get(row.id) as CloudMessage, 'reasoning');
           return { text: text.slice(row.reasoning?.length ?? 0), next_offset: [...text].length, complete: true }; }}

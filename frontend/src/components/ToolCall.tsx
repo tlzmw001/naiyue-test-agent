@@ -23,9 +23,9 @@ function seconds(start: string | undefined, now: number) {
   return `${Math.max(0, Math.floor((now - Date.parse(start)) / 1000))}秒`;
 }
 
-export default function ToolCall({ call, result, phase, loadChange, contentControl, agents = [], stopAgent, openAgent, stopping = false, unconfirmed = false, initiallyOpen = false }: {
+export default function ToolCall({ call, result, phase, loadChange, contentControl, argumentControl, agents = [], stopAgent, openAgent, stopping = false, unconfirmed = false, initiallyOpen = false }: {
   loadChange?: ChangeLoader;
-  contentControl?: ReactNode;
+  contentControl?: ReactNode; argumentControl?: ReactNode;
   call: ToolCallRow; result?: MessageRow; phase?: ToolState; stopping?: boolean; unconfirmed?: boolean;
   agents?: AgentView[]; initiallyOpen?: boolean;
   stopAgent?: (agentPath: string, originRunId: string, agentRunId?: string) => void;
@@ -74,7 +74,7 @@ export default function ToolCall({ call, result, phase, loadChange, contentContr
         {phase.completed}{phase.total != null ? ` / ${phase.total}` : ''}{phase.unit ? ` ${phase.unit}` : ''}
       </p>}
       {phase?.text && <><div className={styles.detailLabel}>最新进度 / 输出尾部</div><pre>{phase.text}</pre></>}
-      <div className={styles.detailLabel}>参数</div><pre>{JSON.stringify(call.args, null, 2)}</pre>
+      <div className={styles.detailLabel}>参数</div>{argumentControl ?? <pre>{JSON.stringify(call.args, null, 2)}</pre>}
       {result && <><div className={styles.detailLabel}>工具结果</div><ToolResult loadChange={loadChange} name={call.name} result={result} anchor={expanded ? result.id : undefined} />
         {contentControl ?? (result.content_truncated && <p className={styles.historyPreview}>{result.detail ?
           '当前为工具结果预览，完整内容仍保存在会话中。' : '当前为工具结果预览。'}</p>)}</>}

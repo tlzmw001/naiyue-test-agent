@@ -133,3 +133,5 @@ HTTP能力为owner `GET /tasks/{task}/snapshot?thread_id=&limit=`、`/usage?afte
 测试夹具调整：停服重绑测试补真实新增的observations.aclose接口，并保留原端口重绑/维护断言及新增两次关闭断言；原S06.1a的usage未注册断言迁为真实200/空统计断言。新loopback HTTP探针设置trust_env=false以隔离本机代理，未修改环境变量或真实网络策略。没有修改conftest、降低计数/失败断言、删除测试或加skip。最终全量与构建结果以该目录verification.json为准，进行中的命令不构成通过证据。
 
 S06.1b最终结果：新增26项且旧6576项身份全部保留，完整后端3147＋3455＝6602项、前端69文件568项/TS/Vite、四平台标准wheel/Twine和Mac源码目录外干净安装通过。四包476个Python源文件逐字节匹配当前源码；安全/架构独立复核关闭所报问题，最后快照不可用缺口先红后绿并在最终全量重新验证。详见[verification](../../build/spec143-s061b-20261102/verification.json)与[review](../../build/spec143-s061b-20261102/review.md)。无真实供应商/公司业务/最终Linux容器验收，无新依赖、真实配置、Docker、提交或部署操作。唯一下一片S06.2a，原14单元剩余12项。
+
+云端工具气泡按需读取已归档消息的 `tool_calls` 分页详情。同一消息版本的多个气泡共享读取结果，核对已展示的工具调用身份后显示参数。实时预览未归档时显示等待状态，读取失败可重试。归档及实时预览包继续只携带有界的调用摘要。

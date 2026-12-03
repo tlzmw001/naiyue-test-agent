@@ -470,3 +470,22 @@ it('retires the temporary bubble after matching run activity without requiring t
   act(() => emit?.({ event: 'snapshot', data: snapshot }));
   expect(screen.queryByText('云端已受理，等待消息同步')).toBeNull();
 });
+
+it('loads a cloud tool bubble from the matching archived message detail', async () => {
+  const cloud = api();
+  const detail = { message_id: 'm', thread_id: 'root', revision: 1 };
+  const preview = { ...snapshot.archive.messages[0], detail, arguments_truncated: true,
+    tool_calls: [{ id: 'read-one', name: 'read', args: {} }] };
+  vi.mocked(cloud.snapshot).mockResolvedValue({ ...snapshot, archive: { ...snapshot.archive, messages: [preview] } });
+  const text = JSON.stringify([{ id: 'read-one', name: 'read', args: { path: 'cloud-report.md' } }]);
+  cloud.detail = vi.fn()
+    .mockResolvedValueOnce({ ...detail, field: 'tool_calls', offset: 0, next_offset: 12, text: text.slice(0, 12), body_sha256: 'same', total_chars: text.length })
+    .mockResolvedValueOnce({ ...detail, field: 'tool_calls', offset: 12, next_offset: null, text: text.slice(12), body_sha256: 'same', total_chars: text.length });
+  render(<CloudTaskDetail api={cloud} sid="S" binding={binding} active back={vi.fn()} changed={vi.fn()} />);
+  const load = await screen.findByRole('button', { name: '加载工具参数', hidden: true });
+  expect(cloud.detail).not.toHaveBeenCalled();
+  fireEvent.click(load);
+  expect(await screen.findByText('"path": "cloud-report.md"', { exact: false })).toBeTruthy();
+  expect(cloud.detail).toHaveBeenNthCalledWith(1, 'S', 'B', detail, 'tool_calls', 0, expect.any(AbortSignal));
+  expect(cloud.detail).toHaveBeenNthCalledWith(2, 'S', 'B', detail, 'tool_calls', 12, expect.any(AbortSignal));
+});

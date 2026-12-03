@@ -29,11 +29,11 @@ const MessageMarkdown = memo(function MessageMarkdown({ content, prefix, literal
     remarkRehypeOptions={{ clobberPrefix: prefix }} components={markdownComponents}>{content}</ReactMarkdown>;
 });
 
-export default function Conversation({ messages: sourceMessages, compacted, toolStates = {}, agents = {}, stopAgent, openAgent, stoppingRunId, recovery, recovering = false, onRecover, history, loadChange, loadReasoning, loadContent, contentScope = '', regenerate, lastReplyId, canRegenerate, scrollAfterSend = false, lastSubmission, loadImage }: {
+export default function Conversation({ messages: sourceMessages, compacted, toolStates = {}, agents = {}, stopAgent, openAgent, stoppingRunId, recovery, recovering = false, onRecover, history, loadChange, loadReasoning, loadContent, loadToolCalls, contentScope = '', regenerate, lastReplyId, canRegenerate, scrollAfterSend = false, lastSubmission, loadImage }: {
   loadImage?: ImageLoader;
   scrollAfterSend?: boolean; lastSubmission?: { session_id: string } | null;
   regenerate?: () => void; lastReplyId?: string | null; canRegenerate?: boolean;
-  loadChange?: ChangeLoader; loadReasoning?: ReasoningLoader; loadContent?: ContentLoader; contentScope?: string;
+  loadChange?: ChangeLoader; loadReasoning?: ReasoningLoader; loadContent?: ContentLoader; loadToolCalls?: ContentLoader; contentScope?: string;
   messages: MessageRow[]; compacted: boolean; toolStates?: Record<string, ToolState>; stoppingRunId?: string; recovery?: SessionRecovery;
   recovering?: boolean; onRecover?: (action: 'continue' | 'restore_approval') => void;
   agents?: Record<string, AgentView>;
@@ -50,11 +50,16 @@ export default function Conversation({ messages: sourceMessages, compacted, tool
   const standaloneResults = useRef(new Set<string>());
   const [away, setAway] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
-  const [contents, setContents] = useState<Record<string, { text?: string; pending?: boolean; error?: string }>>({});
+  const [contents, setContents] = useState<Record<string, { text?: string; calls?: ToolCallRow[]; pending?: boolean; error?: string }>>({});
   const contentRequests = useRef(new Map<string, AbortController>());
-  const contentKey = (row: MessageRow) => JSON.stringify([contentScope, row.id, row.detail?.sequence, row.detail?.revision]);
+  const contentKey = (row: MessageRow, field = 'content') => JSON.stringify([contentScope, row.id, row.detail?.sequence, row.detail?.revision, field]);
   const contentKeys = useRef(new Set<string>());
-  contentKeys.current = new Set(sourceMessages.filter(row => row.detail && row.content_truncated && !row.provisional).map(contentKey));
+  contentKeys.current = new Set(sourceMessages.flatMap(row => {
+    if (!row.detail || row.provisional) return [];
+    const keys = row.content_truncated ? [contentKey(row)] : [];
+    if (loadToolCalls && (row.arguments_truncated || row.tool_calls_truncated)) keys.push(contentKey(row, 'tool_calls'));
+    return keys;
+  }));
   useEffect(() => {
     for (const [key, controller] of contentRequests.current) if (!contentKeys.current.has(key)) {
       controller.abort(); contentRequests.current.delete(key);
@@ -67,24 +72,42 @@ export default function Conversation({ messages: sourceMessages, compacted, tool
   useEffect(() => () => { for (const controller of contentRequests.current.values()) controller.abort(); }, []);
   const messages = sourceMessages.map(row => {
     const saved = contentKeys.current.has(contentKey(row)) ? contents[contentKey(row)]?.text : undefined;
-    return saved === undefined ? row : { ...row, content: saved, content_truncated: false, content_unavailable: false };
+    const calls = contents[contentKey(row, 'tool_calls')]?.calls;
+    if (saved === undefined && calls === undefined) return row;
+    return { ...row,
+      ...(saved === undefined ? {} : { content: saved, content_truncated: false, content_unavailable: false }),
+      ...(calls === undefined ? {} : { tool_calls: calls, arguments_truncated: false, tool_calls_truncated: false }),
+    };
   });
-  async function loadSavedContent(row: MessageRow) {
-    const key = contentKey(row);
-    if (!loadContent || !contentKeys.current.has(key) || contentRequests.current.has(key)) return;
+  async function loadSavedContent(row: MessageRow, field: 'content' | 'tool_calls' = 'content') {
+    const key = contentKey(row, field);
+    const load = field === 'content' ? loadContent : loadToolCalls;
+    if (!load || !contentKeys.current.has(key) || contentRequests.current.has(key)) return;
     const controller = new AbortController();
     contentRequests.current.set(key, controller);
     setContents(previous => ({ ...previous, [key]: { pending: true } }));
     try {
-      const text = await loadContent(row, controller.signal);
+      const text = await load(row, controller.signal);
+      let value: { text: string } | { calls: ToolCallRow[] } = { text };
+      if (field === 'tool_calls') {
+        const calls: unknown = JSON.parse(text);
+        if (!Array.isArray(calls) || calls.some(call =>
+          !call || typeof call.id !== 'string' || typeof call.name !== 'string' ||
+          !call.args || typeof call.args !== 'object' || Array.isArray(call.args)) ||
+          new Set(calls.map(call => call.id)).size !== calls.length ||
+          row.tool_calls?.some((call, index) => calls[index]?.id !== call.id || calls[index]?.name !== call.name)) {
+          throw new Error('cloud_tool_calls_invalid');
+        }
+        value = { calls };
+      }
       if (!controller.signal.aborted && contentKeys.current.has(key)) {
-        setContents(previous => ({ ...previous, [key]: { text } }));
+        setContents(previous => ({ ...previous, [key]: value }));
         setCopied(null);
       }
     } catch (error) {
       if (!controller.signal.aborted && contentKeys.current.has(key)) setContents(previous => ({ ...previous, [key]: {
         error: error instanceof ApiError && error.code === 'history_cursor_stale'
-          ? '消息已变化，请重新同步后重试。' : '读取完整内容失败，可以重试。',
+          ? '消息已变化，请重新同步后重试。' : field === 'tool_calls' ? '读取工具参数失败，可以重试。' : '读取完整内容失败，可以重试。',
       } }));
     } finally { if (contentRequests.current.get(key) === controller) contentRequests.current.delete(key); }
   }
@@ -103,6 +126,16 @@ export default function Conversation({ messages: sourceMessages, compacted, tool
         onClick={() => void loadSavedContent(row)}>{saved?.pending ? '正在加载完整内容…' : '加载完整内容'}</button>}
       {saved?.error && <p role="alert">{saved.error}</p>}
     </div>;
+  }
+  function argumentControl(row: MessageRow) {
+    if (!loadToolCalls || (!row.arguments_truncated && !row.tool_calls_truncated)) return undefined;
+    if (!row.detail || row.provisional) return <p className={styles.historyPreview}>参数尚未归档。</p>;
+    const saved = contents[contentKey(row, 'tool_calls')];
+    return <>
+      <button className={styles.copyButton} disabled={saved?.pending}
+        onClick={() => void loadSavedContent(row, 'tool_calls')}>{saved?.pending ? '正在加载工具参数…' : '加载工具参数'}</button>
+      {saved?.error && <p role="alert">{saved.error}</p>}
+    </>;
   }
   const results = new Map<ToolCallRow, MessageRow>();
   const matchedResults = new Set<string>();
@@ -215,12 +248,13 @@ export default function Conversation({ messages: sourceMessages, compacted, tool
           </div>
           {contentControl(row)}
           {(row.arguments_truncated || row.tool_calls_truncated) && <p className={styles.historyPreview}>工具调用信息未完整显示。</p>}
+          {!row.tool_calls?.length && argumentControl(row)}
           {row.tool_calls?.map(call => {
             const result = results.get(call);
             const phase = toolStates[call.id];
             const correlated = phase && (phase.batch_id ? phase.batch_id === row.id :
               phase.run_id === row.run_id || phase.run_id === result?.run_id || (!result && phase.state === 'running'));
-            return <ToolCall loadChange={loadChange} contentControl={result && contentControl(result)} key={call.id} call={call} result={result} phase={correlated ? phase : undefined}
+            return <ToolCall loadChange={loadChange} argumentControl={argumentControl(row)} contentControl={result && contentControl(result)} key={call.id} call={call} result={result} phase={correlated ? phase : undefined}
               initiallyOpen={!!result && standaloneResults.current.has(result.id) &&
                 !!anchor.current?.rows.some(item => item.id === result.id)}
               stopAgent={stopAgent}

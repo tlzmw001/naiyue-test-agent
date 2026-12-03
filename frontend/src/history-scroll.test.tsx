@@ -142,3 +142,26 @@ it('keeps a visible orphan tool result open and anchored when its earlier parent
     expect(card.open).toBe(false);
   } finally { rectangles.mockRestore(); }
 });
+
+it('loads saved tool arguments on demand without treating a live preview as empty parameters', async () => {
+  const preview = { ...row(7), arguments_truncated: true,
+    tool_calls: [{ id: 'first', name: 'bash', args: {} }, { id: 'second', name: 'read', args: {} }] };
+  const loadToolCalls = vi.fn()
+    .mockRejectedValueOnce(new Error('temporary failure'))
+    .mockResolvedValueOnce(JSON.stringify([
+      { id: 'first', name: 'bash', args: { command: 'pwd' } },
+      { id: 'second', name: 'read', args: { path: 'contract.md' } },
+    ]));
+  const { rerender } = render(<Conversation messages={[preview]} compacted={false} loadToolCalls={loadToolCalls}/>);
+  expect(screen.getAllByText('参数尚未归档。')).toHaveLength(2);
+  expect(screen.queryByText('{}')).toBeNull();
+  expect(loadToolCalls).not.toHaveBeenCalled();
+  const saved = { ...preview, detail: { sequence: 7, revision: 1 } };
+  rerender(<Conversation messages={[saved]} compacted={false} loadToolCalls={loadToolCalls}/>);
+  await act(async () => fireEvent.click(screen.getAllByRole('button', { name: '加载工具参数', hidden: true })[0]));
+  expect(screen.getAllByText('读取工具参数失败，可以重试。')).toHaveLength(2);
+  await act(async () => fireEvent.click(screen.getAllByRole('button', { name: '加载工具参数', hidden: true })[1]));
+  expect(loadToolCalls).toHaveBeenCalledTimes(2);
+  expect(screen.getByText('"command": "pwd"', { exact: false })).toBeTruthy();
+  expect(screen.getByText('"path": "contract.md"', { exact: false })).toBeTruthy();
+});
