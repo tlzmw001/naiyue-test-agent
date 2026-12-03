@@ -70,6 +70,8 @@ python -m scripts.verify_wheel_install --wheel-dir build/candidate --output buil
 
 日常 CI 将全部后端测试按文件稳定分为两片并行执行，各片使用 pytest `-x`，全部通过时覆盖完整 tests。每片的 JUnit 随成功/失败上传；`complete` 只有在两片与全部平台成功后生成 `release-candidate/manifest.json` 和 `wheels/`。候选清单绑定仓库、提交、验收运行、版本及每个 wheel 的目标/哈希。重复发布准备可复用同提交产物，新提交仍完整检查，不能为了命中复用而移动已有标签。具体设计见 [Spec131](specs/131-ci-shards-and-release-reuse.md)。
 
+`complete` 同时要求 Windows x64 和 Linux x64 的 AITest 日志断言验收通过。验收用候选 Agent wheel 和锁定的 Kit wheel，走 `aitest_kit` 工具验证多来源断言、超时和恢复，JUnit 保存在 `aitest-assertions-*`。[验收范围](specs/0.5.14-aitest-integration.md)
+
 CI 安装 smoke 使用全新 venv、临时 home/workspace/SQLite、源码外 cwd 和移除系统工具的 PATH。验证命令、包内 rg/fd、生产 Find/Grep、前端/API、审批恢复、SQLite 重开与 CLI；使用确定性模型，模型网络请求为零。报告作为 Actions artifact 保存，不进入产品包。安装检查现在要求本包及全部依赖均以wheel安装
 （`--only-binary=:all:`），不允许CI预装编译器掩盖用户机器缺少二进制依赖的问题。
 

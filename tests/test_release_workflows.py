@@ -78,7 +78,14 @@ def test_ci_checks_source_tests_and_all_wheels_before_upload_gate():
     assert 'npm --prefix frontend test -- --run' in json.dumps(workflow['jobs']['frontend']['steps'])
     assert 'frontend' in workflow['jobs']['wheels']['needs']
     assert '--frontend-assets' in wheel_steps
-    assert set(workflow['jobs']['complete']['needs']) == {'targets', 'test', 'wheels'}
+    assert set(workflow['jobs']['complete']['needs']) == {'targets', 'test', 'wheels', 'aitest'}
+    aitest = workflow['jobs']['aitest']
+    assert set(aitest['needs']) == {'targets', 'wheels'}
+    assert aitest['strategy']['matrix']['include'] == [
+        {'target': 'linux-x86_64', 'runner': 'ubuntu-22.04'},
+        {'target': 'windows-x86_64', 'runner': 'windows-2022'},
+    ]
+    assert 'python -I -X utf8 -m pytest -q scripts/release_aitest_assertions.py' in json.dumps(aitest['steps'])
     assert 'scripts.ci_release verify' in json.dumps(workflow['jobs']['complete']['steps'])
 
 
@@ -89,13 +96,13 @@ def test_reuse_only_skips_expensive_jobs_after_tag_resolver_and_checks_manifest(
     assert reuse['if'] == "github.ref_type == 'tag'"
     assert reuse['run'] == 'python -m scripts.ci_release resolve'
     assert workflow['permissions']['actions'] == 'read'
-    for job in ('test', 'frontend', 'wheels'):
+    for job in ('test', 'frontend', 'wheels', 'aitest'):
         assert jobs[job]['if'] == "needs.targets.outputs.reuse_run_id == ''"
         assert 'targets' in jobs[job]['needs']
     gate = jobs['complete']
     assert "needs.targets.result == 'success'" in gate['if']
-    assert "needs.test.result == 'success' && needs.wheels.result == 'success'" in gate['if']
-    assert "needs.test.result == 'skipped' && needs.wheels.result == 'skipped'" in gate['if']
+    assert "needs.test.result == 'success' && needs.wheels.result == 'success' && needs.aitest.result == 'success'" in gate['if']
+    assert "needs.test.result == 'skipped' && needs.wheels.result == 'skipped' && needs.aitest.result == 'skipped'" in gate['if']
     downloads = [s for s in gate['steps'] if s.get('uses') == 'actions/download-artifact@v4']
     assert downloads[1]['with']['run-id'] == '${{ needs.targets.outputs.reuse_run_id }}'
     assert downloads[1]['with']['name'] == 'release-candidate'

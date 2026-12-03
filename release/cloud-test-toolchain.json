@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "aitest_kit": {
-    "version": "0.7.0",
-    "wheel_sha256": "84b7439be1a699a2bc8115f92616d5b8655cbf7baf2e0e212443f6209922fcc2"
+    "version": "0.7.1",
+    "wheel_sha256": "8a219d8e202280c99152047d1c8d6b7e406e5fdeec853145f070c2631602f10e"
   }
 }
