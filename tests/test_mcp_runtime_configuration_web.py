@@ -64,3 +64,70 @@ def test_refresh_invalid_file_is_safe_and_does_not_accept_a_web_path(monkeypatch
             assert response.status_code == 422 and 'PRIVATE' not in response.text
             assert (await client.post('/api/v1/scopes/chats/mcp/refresh', json={'path': '/PRIVATE'})).status_code == 422
     asyncio.run(scenario())
+
+
+def test_web_refresh_then_http_disconnect_recovers_existing_session(monkeypatch, tmp_path):
+    import httpx2
+    from langchain_core.messages import ToolMessage
+    from naiyue_test_agent.mcp_client.connections import _BudgetTransport
+    from naiyue_test_agent.mcp_client.settings import MCPServerSettings
+    from test_mcp_connections import http_server
+
+    async def scenario():
+        monkeypatch.setattr(config_paths, 'get_agent_dir', lambda: tmp_path)
+        config, audit = tmp_path / 'settings.toml', tmp_path / 'refresh-disconnect.jsonl'
+        send = _BudgetTransport.handle_async_request
+        calls_on_wire = []
+
+        async def lose_response_after_refresh(transport, request):
+            response = await send(transport, request)
+            if request.method == 'POST':
+                rpc = json.loads(request.content)
+                if rpc['method'] == 'tools/call':
+                    calls_on_wire.append((transport, rpc['params']['arguments']['text']))
+                    if calls_on_wire[-1][1] == 'lost':
+                        await response.aclose()
+                        raise httpx2.RemoteProtocolError('response lost after refresh')
+            return response
+
+        monkeypatch.setattr(_BudgetTransport, 'handle_async_request', lose_response_after_refresh)
+        settings = AppSettings.model_validate({'permissions': {'mode': 'BypassApprovals'}})
+        model = StreamingToolModel(replies=[
+            message for label in ('before', 'lost', 'next')
+            for message in (call(NAME, {'text': label}, label), AIMessage(content='done'))
+        ])
+        async with http_server(audit, 'stateful', json_response=True) as url:
+            server = MCPServerSettings(enabled=True, transport='streamable_http', url=url,
+                                       allowed_tools=['echo'], read_timeout_seconds=3)
+            async with web_client(monkeypatch, tmp_path, model, runtime_settings=settings,
+                                  workspace_root=tmp_path) as (client, web):
+                async def refresh(server):
+                    write_config(config, {'local': server})
+                    response = await client.post('/api/v1/scopes/chats/mcp/refresh')
+                    assert response.status_code == 200
+                    report, = response.json()['servers']
+                    assert report['status'] == 'enabled'
+                    return report
+
+                await refresh(server)
+                sid = (await client.post('/api/v1/scopes/chats/sessions', json={'model_id': 'A'})).json()['session_id']
+                endpoint = f'/api/v1/scopes/chats/sessions/{sid}'
+                assert (await client.patch(endpoint + '/tools', json={'active_tools': [NAME]})).status_code == 200
+
+                async def invoke(label):
+                    response = await client.post(endpoint + '/runs', json=request(label))
+                    await web.state.delivery.wait(response.json()['run_id'])
+                    result, = [msg for msg in model.seen[-1]
+                               if isinstance(msg, ToolMessage) and msg.tool_call_id == label]
+                    return result
+
+                assert (await invoke('before')).status == 'success'
+                updated = await refresh(server.model_copy(update={'allowed_tools': ['echo', 'other']}))
+                assert updated['selected_tools'] == ['echo', 'other']
+                failed = await invoke('lost')
+                assert failed.status == 'error' and 'Remote side effects may have occurred' in failed.content
+                assert (await invoke('next')).status == 'success'
+                assert [row['arguments']['text'] for row in calls(audit)] == ['before', 'lost', 'next']
+                before, lost, recovered = [transport for transport, _ in calls_on_wire]
+                assert before is lost and recovered is not lost
+    asyncio.run(scenario())

@@ -113,3 +113,61 @@ def test_response_loss_does_not_repeat_submitted_call(tmp_path):
         assert len([r for r in facts(audit) if r['event'] == 'call']) == 2
         await resources.aclose()
     asyncio.run(scenario())
+
+
+def test_http_owner_disconnect_allows_next_call_in_same_session(tmp_path, monkeypatch, caplog):
+    import json
+    import httpx2
+    from naiyue_test_agent.mcp_client.connections import _BudgetTransport
+    from naiyue_test_agent.mcp_client.owner import exception_leaves
+
+    async def scenario():
+        audit = tmp_path / 'disconnect.jsonl'
+        send = _BudgetTransport.handle_async_request
+        closed = []
+        close = _BudgetTransport.aclose
+        drop_next_call = True
+
+        async def lose_first_tool_response(transport, request):
+            nonlocal drop_next_call
+            response = await send(transport, request)
+            if (drop_next_call and request.method == 'POST'
+                    and json.loads(request.content)['method'] == 'tools/call'):
+                drop_next_call = False
+                await response.aclose()
+                raise httpx2.RemoteProtocolError('PRIVATE lost response')
+            return response
+
+        async def track_close(transport):
+            await close(transport)
+            closed.append(transport)
+
+        monkeypatch.setattr(_BudgetTransport, 'handle_async_request', lose_first_tool_response)
+        monkeypatch.setattr(_BudgetTransport, 'aclose', track_close)
+        async with http_server(audit, 'stateful', json_response=True) as url:
+            resources = MCPSessionResources(MCPSettings(servers={'local': MCPServerSettings(
+                enabled=True, transport='streamable_http', url=url, read_timeout_seconds=3,
+            )}), NetworkSettings(mode='direct'))
+            try:
+                with pytest.raises(Exception):
+                    async with resources.borrow('A', 'root', 'local') as lease:
+                        first = lease.client
+                        owner = next(iter(resources._owners.values()))
+                        await lease.client.session.call_tool('echo', {})
+                assert len([row for row in facts(audit) if row['event'] == 'call']) == 1
+                assert owner.task.done() and len(closed) == 1
+                assert any(isinstance(leaf, httpx2.RemoteProtocolError)
+                           for leaf in exception_leaves(owner.failure))
+
+                async with resources.borrow('A', 'root', 'local') as lease:
+                    assert lease.client is not first
+                    result = await lease.client.session.call_tool('echo', {})
+                    assert result.structured_content['count'] == 2
+                assert len([row for row in facts(audit) if row['event'] == 'call']) == 2
+            finally:
+                await resources.aclose()
+        assert len(closed) == 2
+
+    asyncio.run(scenario())
+    assert 'mcp_owner_failed' in caplog.text
+    assert 'PRIVATE' not in caplog.text

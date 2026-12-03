@@ -4,6 +4,7 @@ import asyncio
 from contextvars import Context
 from dataclasses import dataclass, field
 import logging
+import httpx2
 from naiyue_test_agent.diagnostics import safe_log, diagnostic_text
 
 from ..agent_runtime.async_utils import await_settled
@@ -55,6 +56,7 @@ class ConnectionOwner:
         self.retiring = False
         self.observed = []
         self.failure = None
+        self.failure_phase = None
         self.startup_failed = False
         self.stopping = False
         self.close_error = None
@@ -84,6 +86,7 @@ class ConnectionOwner:
                     phase = 'close'
         except BaseException as error:
             self.failure = error
+            self.failure_phase = phase
             expected_cancel = self.stopping and all(isinstance(e, asyncio.CancelledError)
                                                    for e in exception_leaves(error))
             if not expected_cancel:
@@ -122,6 +125,13 @@ class ConnectionOwner:
                for leaf in leaves):
             if self.observed:
                 logger.info('mcp_cleanup_repeated_failure server=%s', self.server_id)
+            return
+        if (self.failure_phase == 'active' and self.settings.transport == 'streamable_http'
+                and all(isinstance(leaf, (httpx2.RemoteProtocolError, asyncio.CancelledError))
+                        for leaf in leaves)):
+            # The SDK can unwind its contexts because a POST lost its response.
+            # The owner has settled and reported the disconnect; it is not a
+            # second, independent failure to dispose of the local connection.
             return
         if self.close_error is None:
             self.close_error = MCPResourceError('mcp_cleanup_failed')

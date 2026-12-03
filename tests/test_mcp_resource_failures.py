@@ -245,3 +245,40 @@ def test_invalidated_connection_waits_for_other_existing_borrower(monkeypatch):
         assert records[0].closed.is_set()
         await resources.aclose()
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('phase', ['active_with_local_failure', 'close'])
+def test_http_disconnect_does_not_hide_teardown_failures(monkeypatch, phase):
+    import httpx2
+    from mcp.types import ListToolsResult
+    from naiyue_test_agent.mcp_client import connections
+    from naiyue_test_agent.mcp_client.owner import ConnectionOwner, MCPResourceError
+    from naiyue_test_agent.mcp_client.settings import MCPServerSettings
+    from naiyue_test_agent.tools.web_settings import NetworkSettings
+
+    async def scenario():
+        async def listing(**kwargs):
+            return ListToolsResult(tools=[])
+
+        @asynccontextmanager
+        async def connect(*args, **kwargs):
+            try:
+                yield SimpleNamespace(session=SimpleNamespace(list_tools=listing))
+            finally:
+                disconnect = httpx2.RemoteProtocolError('response lost')
+                if phase == 'close':
+                    raise disconnect
+                raise ExceptionGroup('transport and local cleanup', [disconnect, OSError('local cleanup failed')])
+
+        monkeypatch.setattr(connections, 'open_connection', connect)
+        settings = MCPServerSettings(transport='streamable_http', url='http://localhost/mcp')
+        owner = ConnectionOwner('local', settings, NetworkSettings(), {}, 'identity')
+        await owner.ready
+        if phase.startswith('active'):
+            # Unwind through the transport as a cancelled AnyIO owner would.
+            owner.task.cancel()
+            # The connection fixture replaces the cancellation during teardown.
+        with pytest.raises(MCPResourceError, match='mcp_cleanup_failed'):
+            await owner.close()
+
+    asyncio.run(scenario())

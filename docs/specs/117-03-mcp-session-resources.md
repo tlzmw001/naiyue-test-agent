@@ -93,6 +93,8 @@ release_session，再删除存储和移除会话。`AgentSessionSubagents.ainvok
 最终释放。失败删除不会留下永久墓碑；清理错误按scope保存，其他主体释放不受污染，
 应用最终关闭仍会报告所有未确认清理。
 
+Streamable HTTP 的 SDK owner 在使用期因 `RemoteProtocolError` 退出时，等待旧 owner 和本地传输完成退出，再允许同一会话的后续调用建立新连接。断流仍记入 owner 诊断。已经发送的调用按原有结果处理。若异常组还包含其他非取消错误，或错误出现在主动关闭阶段，继续按清理故障处理。
+
 下述探针模型只在确定性测试中直接借用资源；MCP ToolSpec注册、模型选择MCP工具、
 审批subject与结果转换仍属04/05，不把三轮probe当作Agent MCP执行闭环。
 
