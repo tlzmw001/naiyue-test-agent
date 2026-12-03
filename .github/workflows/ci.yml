@@ -133,6 +133,8 @@ jobs:
     if: needs.targets.outputs.reuse_run_id == ''
     name: Install / ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
+    env:
+      RUN_AITEST: ${{ matrix.target == 'linux-x86_64' || matrix.target == 'windows-x86_64' }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -165,38 +167,15 @@ jobs:
           path: build/install-smoke.json
           if-no-files-found: warn
 
-  aitest:
-    needs: [targets, wheels]
-    if: needs.targets.outputs.reuse_run_id == ''
-    name: AITest log assertions / ${{ matrix.target }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: linux-x86_64
-            runner: ubuntu-22.04
-          - target: windows-x86_64
-            runner: windows-2022
-    steps:
       - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@v4
+        if: env.RUN_AITEST == 'true'
         with:
           repository: tlzmw001/aitest-kit
           ref: a4878803d22a976452a8c4a2618d44c3a4ab5a3a
           path: build/aitest-source
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - uses: actions/download-artifact@v4
-        with:
-          name: wheel-${{ matrix.target }}
-          path: build/agent-wheel
       - name: Install candidate Agent and locked AITest tools
+        if: env.RUN_AITEST == 'true'
         shell: python
         run: |
           import json, subprocess, sys
@@ -207,27 +186,29 @@ jobs:
           pip = [sys.executable, '-m', 'pip']
           subprocess.check_call([*pip, 'download', '--only-binary=:all:', '--no-deps', '--require-hashes',
                                  '-r', str(verified), '--dest', 'build/aitest-wheel'])
-          agent, = Path('build/agent-wheel').glob('*.whl')
+          agent, = Path('dist').glob('*.whl')
           kit, = Path('build/aitest-wheel').glob('*.whl')
           subprocess.check_call([*pip, 'install', '--only-binary=:all:',
                                  '-r', 'release/cloud-test-requirements.txt', str(agent), str(kit)])
           subprocess.check_call([*pip, 'check'])
-      - run: python -I -X utf8 -m pytest -q scripts/release_aitest_assertions.py --junitxml=build/aitest-assertions.xml
+      - name: Verify AITest log assertions
+        if: env.RUN_AITEST == 'true'
+        run: python -I -X utf8 -m pytest -q scripts/release_aitest_assertions.py --junitxml=build/aitest-assertions.xml
         env:
           NYT_AITEST_ACCEPTANCE_ROOT: build/aitest-source
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && env.RUN_AITEST == 'true'
         with:
           name: aitest-assertions-${{ matrix.target }}
           path: build/aitest-assertions.xml
           if-no-files-found: warn
 
   complete:
-    needs: [targets, test, wheels, aitest]
+    needs: [targets, test, wheels]
     if: >-
       always() && needs.targets.result == 'success' &&
-      ((needs.targets.outputs.reuse_run_id != '' && needs.test.result == 'skipped' && needs.wheels.result == 'skipped' && needs.aitest.result == 'skipped') ||
-       (needs.test.result == 'success' && needs.wheels.result == 'success' && needs.aitest.result == 'success'))
+      ((needs.targets.outputs.reuse_run_id != '' && needs.test.result == 'skipped' && needs.wheels.result == 'skipped') ||
+       (needs.test.result == 'success' && needs.wheels.result == 'success'))
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
