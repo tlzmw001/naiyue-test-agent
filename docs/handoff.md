@@ -1,3 +1,5 @@
+**2026-12-04 · v0.5.15 发行。** 修复云端 MCP 通用 30 秒单次上限提前截断长调用，集成 AITest Kit 0.7.2 官方 wheel。Windows 和 Linux 候选包复用新版日志夹具验证缺省旧就绪字段、分区快照、超时与恢复。下一步核对同提交 CI 与版本化云端附件，真实公司端点随新 Runner 模板验收。[发行说明](releases/0.5.15.md)
+
 **2026-12-04 · 云端 MCP 长调用超时。** v0.5.14 会用通用单次尝试默认值 30 秒截断已配置更长总时限的 MCP 调用。MCP 现在优先使用服务的正数 `call_timeout_seconds` 作为总预算，显式本机单次上限仍生效。真实 Runner 与本地 HTTP MCP 验证 30 秒超时、300 秒配置下 34 秒返回，远端各收到一次请求。MCP 与重试专项 339 项、后端全量 7,465 项、前端 695 项、生产构建和 macOS ARM64 wheel/Twine 通过。当前为本机修复，待交付新版 Runner 后验证公司服务。[MCP 超时合同](mcp-client.md) · [Runner 回归](../tests/cloud/test_runner_mcp.py)
 
 **2026-12-03 · v0.5.14 与 AITest Kit 0.7.1。** 新 Runner 锁定官方 Kit wheel，Agent 工具继续透传 CLI 参数。安装包走实际工具链验证多来源日志、超时和恢复，本机 3 项通过。Windows x64 与 Linux x64 同场景纳入发行门禁。下一步核对两平台报告和同提交发行候选，再创建标签。[集成验收](specs/0.5.14-aitest-integration.md) · [升级说明](releases/0.5.14.md)
