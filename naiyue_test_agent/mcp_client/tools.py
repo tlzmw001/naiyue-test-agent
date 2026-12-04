@@ -14,6 +14,7 @@ from ..agent_runtime.async_utils import run_blocking
 from ..tools.permissions import PermissionMechanismError, ToolPermission, require_tool_permit
 from ..tools.registry import ToolSpec
 from ..tools.retry import RetryBudget
+from ..tools.retry_settings import ToolRetrySettings
 from ..tools.progress import ToolProgress
 from .owner import MCPResourceError, is_retryable_mcp_error
 from .discovery import read_catalog
@@ -61,7 +62,10 @@ def create_mcp_tool(borrow_mcp, server, identity, catalog, tool, *, resources=No
             raise PermissionMechanismError('MCP call does not match its execution permit')
         context = runtime.context
         phase, ever_submitted = 'preflight', False
-        policy = resources.retry_settings if resources is not None else None
+        policy = resources.retry_settings if resources is not None else ToolRetrySettings()
+        # An explicit MCP service deadline takes precedence over the generic default.
+        if server.call_timeout_seconds and 'attempt_timeout_seconds' not in policy.model_fields_set:
+            policy = policy.model_copy(update={'attempt_timeout_seconds': server.call_timeout_seconds})
         budget = RetryBudget(policy, tool.registered_name, server.call_timeout_seconds,
             control=context.scope.control, progress=ToolProgress(runtime))
 

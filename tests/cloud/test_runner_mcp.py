@@ -2,7 +2,7 @@ import asyncio
 from uuid import uuid4
 
 import pytest
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
 
 from naiyue_test_agent.cloud_runner.kernel import open_runner
 from naiyue_test_agent.contracts.cloud_mcp import CloudMCPSettings
@@ -14,7 +14,25 @@ from test_runner_execution_control import directories
 from test_runner_kernel import bootstrap, request
 
 
-def test_cloud_runner_uses_all_discovered_tools_without_selection(tmp_path):
+@pytest.mark.parametrize('call_timeout,explicit_cap,expected_limit', [
+    (None, None, 30),
+    (300, None, 300),
+    (300, 45, 45),
+])
+def test_cloud_runner_uses_all_discovered_tools_without_selection(
+        tmp_path, monkeypatch, call_timeout, explicit_cap, expected_limit):
+    from naiyue_test_agent.tools import retry
+    from naiyue_test_agent.tools.retry_settings import ToolRetrySettings
+
+    limits = []
+    original = retry.await_attempt
+
+    async def record_attempt(invoke, seconds, control):
+        limits.append(seconds)
+        return await original(invoke, seconds, control)
+
+    monkeypatch.setattr(retry, 'await_attempt', record_attempt)
+
     async def scenario():
         root, state = directories(tmp_path)
         audit = tmp_path / 'mcp.jsonl'
@@ -22,14 +40,23 @@ def test_cloud_runner_uses_all_discovered_tools_without_selection(tmp_path):
             call('mcp__logs__echo', {'text': 'cloud'}), AIMessage(content='done'),
         ])
         async with http_server(audit, 'stateful', json_response=True) as url:
-            settings = CloudMCPSettings.model_validate({'servers': {'logs': {'url': url}}})
+            server = {'url': url}
+            if call_timeout is not None:
+                server['call_timeout_seconds'] = call_timeout
+            settings = CloudMCPSettings.model_validate({'servers': {'logs': server}})
             async with open_runner(bootstrap(), root, state, catalog=ModelCatalog('A', {'A': model})) as kernel:
+                if explicit_cap is not None:
+                    kernel.mcp.resources.retry_settings = ToolRetrySettings(attempt_timeout_seconds=explicit_cap)
                 report = await kernel.mcp.apply(settings, None)
                 assert report[0]['tools'] == ['mcp__logs__echo', 'mcp__logs__other']
                 kernel.mcp.applied_revision = str(uuid4())
                 command = request().model_copy(update={'mcp_revision': kernel.mcp.applied_revision})
                 assert (await kernel.execute(command))['status'] == 'completed'
                 assert [row['arguments'] for row in calls(audit)] == [{'text': 'cloud'}]
+                (feedback,) = [message for message in model.seen[-1] if isinstance(message, ToolMessage)]
+                assert feedback.status == 'success'
+                (limit,) = limits
+                assert limit == pytest.approx(expected_limit, abs=1)
     asyncio.run(scenario())
 
 
