@@ -288,11 +288,22 @@ class TerminalClient:
         live = value.get('live')
         return live['run_id'] if live and not live['done'] else None
 
-    def control(self, session_id, kind, *, text=None, agent_path='root'):
-        run_id = self.active_run(session_id)
+    def control(self, session_id, kind, *, text=None, agent_path='root', run_id=None):
+        if run_id is None:
+            run_id = self.active_run(session_id)
         if run_id is None:
             raise ServiceError('stale_run')
         body = {'request_id': str(uuid4()), 'kind': kind, 'agent_path': agent_path}
+        if kind == 'stop' and agent_path != 'root':
+            view = self.request('GET', f'/runs/{run_id}')
+            child = view.get('agents', {}).get(agent_path, {}).get('source', {})
+            if view.get('session_id') != session_id or not child.get('agent_run_id'):
+                raise ServiceError('stale_run')
+            body['agent_run_id'] = child['agent_run_id']
+            batch = next((item for item in self.pending_approvals(session_id)
+                          if item['origin_run_id'] == run_id and item['agent_path'] == agent_path), None)
+            if batch is not None:
+                body['approval_batch_id'] = batch['approval_batch_id']
         if text is not None:
             body['text'] = text
         return self.request('POST', f'/runs/{run_id}/controls', json=body)

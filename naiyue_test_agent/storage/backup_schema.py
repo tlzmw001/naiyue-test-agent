@@ -29,6 +29,8 @@ def check_snapshot(path):
         version = read_schema_version(connection)
         if version not in SUPPORTED_SCHEMAS:
             raise ValueError('unsupported_store_schema')
+        from .request_admission_schema import has_request_admissions
+        has_request_admissions(connection)
         required = {
             'naiyue_store_info': 'version',
             'naiyue_workspace': 'singleton workspace_id root_path',

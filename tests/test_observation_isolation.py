@@ -163,9 +163,12 @@ async def test_web_settles_after_missing_notifications(monkeypatch, tmp_path, mi
                 conflict = await client.post(f'/api/v1/scopes/chats/sessions/{session}/runs',
                     json={**body, 'text': 'different'})
                 assert conflict.status_code == 409
+                assert web.state.delivery.pending_receipts == {}
+                storage = web.state.service.application.sessions._persistence.storage
+                assert storage.sessions.message_admission(session, body['request_id']) is not None
                 fresh = await client.post(f'/api/v1/scopes/chats/sessions/{session}/runs', json=request('new'))
-                assert fresh.status_code == 409
-                assert fresh.json()['error']['code'] == 'request_window_full'
+                assert fresh.status_code == 503
+                assert fresh.json()['error']['code'] == 'run_observation_unavailable'
             else:
                 assert response.status_code == 202
                 run_id = response.json()['run_id']
@@ -175,7 +178,7 @@ async def test_web_settles_after_missing_notifications(monkeypatch, tmp_path, mi
                 assert view['messages'][-1]['content'] == 'answer'
             state = (await client.get(f'/api/v1/scopes/chats/sessions/{session}')).json()
             assert state['busy'] is False and state['messages'][-1]['content'] == 'answer'
-            assert len(model.seen) == 1
+            assert len(model.seen) == (2 if missing == 'all' else 1)
     await scenario()
 
 

@@ -43,11 +43,11 @@ it('connects root pagination and invalidates it on delete while preserving the d
   expect(result.current.history.enabled).toBe(false);
 });
 
-it('prepares and fills a saved gap on SSE resync without retrying execution', async () => {
+it('reads the session and fills a saved gap on SSE resync without writing', async () => {
   const api = client();
   const live = { session_id: 's', run_id: 'r', messages: [row(3), row(4)], status: 'running', last_sequence: 2,
     done: false, incomplete: false, manual_review_required: false } as RunView;
-  vi.mocked(api.prepare).mockResolvedValueOnce({ ...session(), live }).mockResolvedValue({ ...session(page([7, 8], 'before-7')), live });
+  vi.mocked(api.session).mockResolvedValueOnce({ ...session(), live }).mockResolvedValue({ ...session(page([7, 8], 'before-7')), live });
   vi.spyOn(api, 'run').mockResolvedValue({ ...live, messages: [row(7), row(8)], last_sequence: 20 });
   vi.mocked(api.messages).mockResolvedValue(page([5, 6], 'before-5'));
   vi.spyOn(api, 'events').mockRejectedValueOnce(new ApiError('resync_required')).mockImplementation(async (_id, _after, signal) => {
@@ -58,7 +58,8 @@ it('prepares and fills a saved gap on SSE resync without retrying execution', as
   await waitFor(() => expect(result.current.model).toBe('A'));
   await act(() => result.current.selectSession('s'));
   await waitFor(() => expect(result.current.messages.map(m => m.sequence)).toEqual([3, 4, 5, 6, 7, 8]));
-  expect(api.prepare).toHaveBeenCalledTimes(2);
+  expect(api.session).toHaveBeenCalledTimes(2);
+  expect(api.prepare).not.toHaveBeenCalled();
   expect(api.start).not.toHaveBeenCalled(); expect(api.approve).not.toHaveBeenCalled();
 });
 
@@ -132,6 +133,9 @@ it('merges automatic restart recovery into the original archive without starting
   cold.checkpoint_id = 'saved-checkpoint';
   cold.recovery = { kind: 'interrupted_execution', reason: 'previous_run_unfinished', actions: ['continue'],
     unconfirmed_tool_call_ids: ['tool'] };
+  vi.mocked(api.session).mockResolvedValueOnce({ ...cold, recovery: {
+    kind: 'unavailable', reason: 'session_not_prepared', actions: [], unconfirmed_tool_call_ids: [],
+  } });
   vi.mocked(api.prepare).mockResolvedValue(cold);
   const ready = session(page([4, 5], 'before-4'));
   ready.messages[1] = { ...row(5), type: 'tool', tool_call_id: 'tool', parent_message_id: 'm4',
@@ -147,5 +151,6 @@ it('merges automatic restart recovery into the original archive without starting
   expect(result.current.messages.at(-1)?.parent_message_id).toBe('m4');
   expect(result.current.draft).toBe('draft after recovery');
   expect(api.recover).toHaveBeenCalledWith('s', 'saved-checkpoint', 'continue');
+  expect(api.prepare).toHaveBeenCalledExactlyOnceWith('s', expect.any(AbortSignal));
   expect(api.start).not.toHaveBeenCalled(); expect(api.approve).not.toHaveBeenCalled();
 });

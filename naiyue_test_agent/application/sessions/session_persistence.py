@@ -157,10 +157,14 @@ class SessionPersistence:
                     saved.pop('messages', None)
                 else:
                     saved = {}
-                updates = await collect_chat_updates(agent, self.storage, session_id, snapshot=snapshot)
-                await run_blocking(self.storage.conversation.save_chat_updates, session_id, updates)
+                with self._lock:
+                    prepared = session_id in self._prepared and session_id not in self._blocked and row['state'] in ('ready', 'running')
+                updates = await collect_chat_updates(agent, self.storage, session_id, snapshot=snapshot, skip_unchanged=prepared)
+                if updates or not prepared:
+                    await run_blocking(self.storage.conversation.save_chat_updates, session_id, updates)
                 self._prepared[session_id] = saved
-                await self._ensure_title(session_id)
+                if row['title'] is None:
+                    await self._ensure_title(session_id)
             except Exception as error:
                 self._prepared.pop(session_id, None)
                 logger.error('chat_history_prepare_failed error_type=%s', type(error).__name__)
@@ -168,21 +172,9 @@ class SessionPersistence:
                     raise
                 raise SessionPersistenceError('chat_history_unavailable') from error
 
-    def start(self, session_id, run_id):
-        with self._lock:
-            if (self.sessions.background_tasks.is_cleaning(self.sessions.session_archive_root(session_id))
-                        or session_id in self._active or session_id in self._recovering) or session_id in self._blocked:
-                raise SessionPersistenceError('session_recovery_blocked')
-            self._active[session_id] = run_id
-        # Reserve this owner before IO, without blocking event-loop readers of
-        # the coordination lock while SQLite waits for another writer.
-        try:
-            self.storage.sessions.mark_running(session_id, run_id)
-        except BaseException:
-            with self._lock:
-                if self._active.get(session_id) == run_id:
-                    self._active.pop(session_id)
-            raise
+    def start(self, session_id, run_id, *, command_identity=None):
+        from .run_registration import register_running
+        register_running(self, session_id, run_id, command_identity)
 
     async def adelete(self, session_id, agent):
         from naiyue_test_agent.storage.cloud_local import check_deletion
@@ -306,7 +298,6 @@ class SessionPersistence:
                     await run_blocking(self.storage.sessions.ensure_title, session_id, title)
         except Exception as error:
             logger.warning('session_title_save_failed error_type=%s', type(error).__name__)
-
     async def ahistory(self, session_id, agent):
         return await self._read_history(session_id, agent)
 

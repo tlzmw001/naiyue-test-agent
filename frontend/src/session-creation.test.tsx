@@ -33,7 +33,7 @@ it('selects a draft without creating and creates the local session on first send
   await act(async () => { await result.current.submit(false); });
   expect(api.create).toHaveBeenCalledTimes(1);
   expect(api.create).toHaveBeenCalledWith('A', expect.any(String));
-  expect(api.start).toHaveBeenCalledWith('S', 'test this project', undefined, undefined);
+  expect(api.start).toHaveBeenCalledWith('S', 'test this project', expect.any(String), undefined);
   expect(result.current.draft).toBe('');
 });
 
@@ -49,6 +49,26 @@ it('keeps the first request and model after an unconfirmed creation and a menu r
   await act(async () => { await result.current.submit(false); });
   expect(api.create).toHaveBeenCalledTimes(2);
   expect(vi.mocked(api.create).mock.calls[1]).toEqual(vi.mocked(api.create).mock.calls[0]);
+});
+
+it('keeps the draft when a created session disappears and creates only on the next send', async () => {
+  const { api, result } = await setup();
+  vi.mocked(api.create).mockRejectedValueOnce(new Error('lost response'))
+    .mockRejectedValueOnce(new ApiError('session_not_found'));
+  await act(async () => { await result.current.newSession(); });
+  act(() => result.current.setDraft('keep this draft'));
+  await act(async () => { await result.current.submit(false); });
+  await act(async () => { await result.current.submit(false); });
+  const calls = vi.mocked(api.create).mock.calls;
+  expect(calls).toHaveLength(2);
+  expect(calls[0]).toEqual(calls[1]);
+  expect(api.start).not.toHaveBeenCalled();
+  expect(result.current.draft).toBe('keep this draft');
+  expect(result.current.creation.locked).toBe(false);
+  await act(async () => { await result.current.submit(false); });
+  expect(calls).toHaveLength(3);
+  expect(calls[2][1]).not.toBe(calls[0][1]);
+  expect(api.start).toHaveBeenCalledTimes(1);
 });
 
 

@@ -10,6 +10,24 @@ from test_async_application import StreamingToolModel
 from test_web_api import web_client, request
 
 
+def test_repeated_prepare_keeps_archive_revision_after_first_success(monkeypatch, tmp_path):
+    async def scenario():
+        model = StreamingToolModel(replies=[AIMessage(content='saved')])
+        async with web_client(monkeypatch, tmp_path, model) as (client, web):
+            base = '/api/v1/scopes/chats'
+            sid = (await client.post(base + '/sessions', json={'model_id': 'A'})).json()['session_id']
+            rid = (await client.post(f'{base}/sessions/{sid}/runs', json=request('human'))).json()['run_id']
+            await web.state.delivery.wait(rid)
+            url = f'{base}/sessions/{sid}/prepare'
+            assert (await client.post(url)).status_code == 200
+            storage = web.state.service.application.sessions._persistence.storage
+            before = storage.conversation.chat_heads(sid)
+            responses = await asyncio.gather(client.post(url), client.post(url))
+            assert all(item.status_code == 200 and item.json()['history_ready'] for item in responses)
+            assert storage.conversation.chat_heads(sid) == before
+            assert len(model.seen) == 1
+    asyncio.run(scenario())
+
 def test_failed_cold_prepare_does_not_report_history_ready(monkeypatch, tmp_path, caplog):
     async def scenario():
         async with web_client(monkeypatch, tmp_path, StreamingToolModel(replies=[AIMessage(content='saved')])) as (client, web):

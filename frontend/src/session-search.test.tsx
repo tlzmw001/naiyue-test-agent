@@ -187,7 +187,8 @@ it('does not read or execute a session until a result is chosen through the real
   expect(session).not.toHaveBeenCalled();
   expect(prepare).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('option', { name: /接口回归 beta/ }));
-  await waitFor(() => expect(prepare).toHaveBeenCalledExactlyOnceWith('last'));
+  await waitFor(() => expect(session).toHaveBeenCalledExactlyOnceWith('last', expect.any(AbortSignal)));
+  expect(prepare).not.toHaveBeenCalled();
   expect(create).not.toHaveBeenCalled();
   expect(start).not.toHaveBeenCalled();
 });

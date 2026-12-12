@@ -381,7 +381,8 @@ def test_tty_input_after_acceptance_window_closes_starts_next_run(monkeypatch, c
         state.steer_attempts += 1
         release.set()
         raise application.SessionBusyError('Window already closed')
-    monkeypatch.setattr(RunAPI, 'steer', reject_steer)
+    # Protocol submissions now check and record receipt identity in the queue transition.
+    monkeypatch.setattr(RunAPI, '_queue_with_receipt', reject_steer)
     monkeypatch.setattr(sys, 'stdin', SimpleNamespace(isatty=lambda: True))
     entries = iter(['first', 'second', ':quit'])
     def terminal_input(_prompt=''):

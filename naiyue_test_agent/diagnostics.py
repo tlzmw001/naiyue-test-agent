@@ -33,7 +33,9 @@ _NUMBERS = frozenset(('errno', 'winerror', 'sqlite_errorcode', 'exit_code', 'tas
     'saved_bytes', 'observed_bytes', 'sequence', 'leaf_count', 'read_bytes', 'http_status',
     'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'retry_attempts',
     'approved_count', 'rejected_count', 'response_headers_ms', 'before_estimate', 'after_estimate',
-    'original_message_count', 'removed_message_count', 'preserved_message_count', 'count'))
+    'original_message_count', 'removed_message_count', 'preserved_message_count', 'count',
+    'completed_count', 'pending_count', 'response_bytes', 'reserved_bytes',
+    'count_limit', 'byte_limit', 'evicted_count', 'protected_count'))
 _FLAGS = frozenset(('stderr_present', 'stderr_truncated', 'leaves_truncated', 'collector_stopped',
     'thread_alive', 'process_exited', 'mutates', 'manual_review_required', 'side_effect_started'))
 
@@ -135,7 +137,7 @@ class SafeDiagnosticFormatter(logging.Formatter):
 
     def format(self, record):
         rendered = super().format(record)
-        for name in ('application_event', 'session_event', 'tool_error'):
+        for name in ('application_event', 'session_event', 'tool_error', 'request_capacity'):
             fields = getattr(record, name, None)
             if type(fields) is dict:
                 rendered += ' ' + name + '=' + diagnostic_text(**fields)

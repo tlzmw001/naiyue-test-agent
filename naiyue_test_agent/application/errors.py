@@ -19,3 +19,8 @@ class SessionApprovalExpiredError(SessionPendingApprovalError):
 
 class SessionManualReviewRequiredError(RuntimeError):
     """An uncertain side effect must be reviewed before continuing."""
+class InputReceiptError(RuntimeError):
+    def __init__(self, code, *, reason=None):
+        self.code = code
+        self.reason = reason
+        super().__init__(code)

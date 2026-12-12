@@ -2,7 +2,7 @@ import { createConversationSubmit } from './conversationSubmit';
 import { useComposerImages } from './useComposerImages';
 import { useConversationDrafts } from './useConversationDrafts';
 import { useSessionCreation } from './useSessionCreation';
-import { useEffect, useRef, useState } from 'react';import { errorText, WebApi } from './api';
+import { useEffect, useRef, useState } from 'react';import { ApiError, errorText, WebApi } from './api';
 import { subscribeRun } from './runSubscription';
 import type { ApprovalBatch, PermissionMode, RunView, SessionView, ThinkingOptions, ToolDecision } from './types';
 import { useSessions } from './useSessions';
@@ -34,6 +34,8 @@ export function useConversation(api: WebApi, active = true) {
   const controlsRevision = useRef(0);
   const approvalRevision = useRef(0);
   const selectionPending = useRef(false);
+  const selectionRequest = useRef<AbortController | null>(null);
+  const failedPreparation = useRef<string | null>(null);
   const selected = useRef<string>('new');
   const currentRun = useRef<RunView | null>(null);
   const draftState = useConversationDrafts(selected, api.scopeId);
@@ -45,11 +47,11 @@ export function useConversation(api: WebApi, active = true) {
   const subscription = useRef<AbortController | null>(null);
   const pendingStop = useRef<string | null>(null);
 
-  async function refreshSession(sid: string, signal?: AbortSignal, prepare = false): Promise<SessionView> {
+  async function refreshSession(sid: string, signal?: AbortSignal): Promise<SessionView> {
     const revision = controlsRevision.current, generation = selectionGeneration.current, approvals = approvalRevision.current;
-    const value = await (prepare ? api.prepare(sid, signal) : api.session(sid, signal));
+    const value = await api.session(sid, signal);
     if (!signal?.aborted && selected.current === sid && generation === selectionGeneration.current) {
-      if (approvals !== approvalRevision.current) return refreshSession(sid, signal, prepare);
+      if (approvals !== approvalRevision.current) return refreshSession(sid, signal);
       statusSync.clear(sid);
       setSession(previous =>
       previous?.session_id === sid && revision !== controlsRevision.current ? {
@@ -114,7 +116,7 @@ export function useConversation(api: WebApi, active = true) {
     setConnection({ session_id: sid, run_id: runId, attempt: 0, failed: false });
     try {
       const confirmed = await subscribeRun({ api, runId, sessionId: sid, signal: controller.signal, initial, resynchronize,
-        synchronize: () => refreshSession(sid, controller.signal, true),
+        synchronize: () => refreshSession(sid, controller.signal),
         reconnecting: attempt => {
           attempts = attempt;
           if (!controller.signal.aborted && selected.current === sid)
@@ -139,6 +141,20 @@ export function useConversation(api: WebApi, active = true) {
       }
     } catch (error) {
       if (!controller.signal.aborted && selected.current === sid) {
+        if (error instanceof ApiError && error.code === 'run_not_found') {
+          try {
+            const latest = await api.session(sid, controller.signal);
+            if (controller.signal.aborted || selected.current !== sid || !activeRef.current) return;
+            if (latest.session_id === sid && latest.live?.run_id !== runId) {
+              setConnection(null);
+              setNotice('原运行的实时记录已过期，已同步当前会话。');
+              applySession(latest);
+              return;
+            }
+          }
+          catch (readError) { console.warn('missing_run_session_read_failed', readError instanceof ApiError ? readError.code : 'unknown'); }
+        }
+        if (controller.signal.aborted || selected.current !== sid) return;
         console.warn('run_subscription_failed');
         setConnection({ session_id: sid, run_id: runId, attempt: attempts, failed: true });
         setNotice(errorText(error));
@@ -169,16 +185,29 @@ export function useConversation(api: WebApi, active = true) {
     subscription.current?.abort();
     history.cancel();
     setConnection(null);
+    selectionRequest.current?.abort();
+    const controller = new AbortController();
+    selectionRequest.current = controller;
     const generation = ++selectionGeneration.current;
+    const current = () => generation === selectionGeneration.current && !controller.signal.aborted;
     selectionPending.current = true;
     setSelectingSession(true);
     setNotice('');
     try {
-      const value = await api.prepare(id);
-      if (generation !== selectionGeneration.current) return;
+      let value = await api.session(id, controller.signal);
+      if (!current() || value.session_id !== id) return;
+      const cold = value.recovery?.kind === 'unavailable' && value.recovery.reason === 'session_not_prepared';
+      const retry = failedPreparation.current === id && value.history_ready === false && !value.recovery && value.can_run;
+      if (activeRef.current && !value.busy && !value.active_run_id && (!value.live || value.live.done) &&
+          !value.manual_review_required && (cold || retry)) {
+        failedPreparation.current = id;
+        value = await api.prepare(id, controller.signal);
+        if (failedPreparation.current === id && value.history_ready !== false) failedPreparation.current = null;
+      }
+      if (!current() || value.session_id !== id) return;
       applySession(value, true);
-      if (value.recovery?.kind === 'interrupted_execution' && value.recovery.actions.includes('continue') ||
-          value.recovery?.kind === 'pending_approval' && value.recovery.actions.includes('restore_approval'))
+      if (activeRef.current && (value.recovery?.kind === 'interrupted_execution' && value.recovery.actions.includes('continue') ||
+          value.recovery?.kind === 'pending_approval' && value.recovery.actions.includes('restore_approval')))
         await recover(value);
     } catch (error) {
       if (generation === selectionGeneration.current) setNotice(errorText(error));
@@ -239,7 +268,7 @@ export function useConversation(api: WebApi, active = true) {
     } catch (error) {
       if (selected.current === sid) {
         setNotice(errorText(error));
-        try { applySession(await api.prepare(sid)); }
+        try { await refreshSession(sid); }
         catch { setNotice(errorText(error) + ' 当前历史刷新未确认，请重新选择会话。'); }
       }
     } finally {
@@ -329,7 +358,7 @@ export function useConversation(api: WebApi, active = true) {
     } finally { busySend.current = false; setChangingControls(false); }
   }
 
-  const submit = createConversationSubmit({ busySend, selectionPending, model, session, selected, draftRef, pendingRef,
+  const { submit, stop } = createConversationSubmit({ stopping, setStopping, pendingStop, busySend, selectionPending, activeRef, model, session, selected, draftRef, pendingRef,
     currentRun, stoppedMode, writeDraft, writePending, setNotice, setSubmitting, setLastSubmission, setSession,
     creation, imageInputs, api, applySession, display, watch, refreshSessions, refreshSession, draftState });
 
@@ -340,13 +369,13 @@ export function useConversation(api: WebApi, active = true) {
     busySend.current = true; setSubmitting(true); subscription.current?.abort(); history.cancel();
     try {
       await api.regenerate(sid, session.last_reply_id, session.conversation_revision ?? 0);
-      const value = await api.prepare(sid);
+      const value = await api.session(sid);
       if (generation === selectionGeneration.current && selected.current === sid) applySession(value, true);
       await refreshSessions();
     } catch (error) {
       if (selected.current === sid) {
         setNotice(errorText(error));
-        try { const value = await api.prepare(sid); if (selected.current === sid) applySession(value, true); }
+        try { const value = await api.session(sid); if (selected.current === sid) applySession(value, true); }
         catch { if (selected.current === sid) setNotice('重生成状态尚未确认，请重新选择会话核对。'); }
       }
     } finally { busySend.current = false; setSubmitting(false); }
@@ -371,31 +400,6 @@ export function useConversation(api: WebApi, active = true) {
       await refreshSessions();
     } catch (error) { if (selected.current === sid) setNotice(errorText(error)); }
     finally { busySend.current = false; setSubmitting(false); }
-  }
-
-  async function stop() {
-    const live = currentRun.current;
-    const sid = selected.current;
-
-    if (!live || live.status !== 'running' || stopping) return;
-    setStopping(true);
-    pendingStop.current = live.run_id;
-    stoppedMode.current[sid] = true;
-    try {
-      const receipt = await api.control(live.run_id, 'stop');
-      if (pendingStop.current === live.run_id) pendingStop.current = null;
-      writePending([...receipt.retained, ...(pendingRef.current[sid] ?? [])], sid);
-      if (selected.current === sid && currentRun.current?.run_id === live.run_id) {
-        if (currentRun.current.status === 'running') display({ ...currentRun.current, stop_requested: true }, sid);
-        setNotice(currentRun.current?.status === 'running'
-        ? '已请求停止，正在等待执行和保存收尾。' : '停止请求已接受，保留内容可由你重新发送。');
-      }
-    } catch (error) {
-      if (pendingStop.current === live.run_id) pendingStop.current = null;
-      if (selected.current === sid && currentRun.current?.run_id === live.run_id) {
-        setNotice(errorText(error)); setStopping(currentRun.current.stop_requested === true && currentRun.current.status === 'running');
-      }
-    }
   }
 
   async function approve(batch: ApprovalBatch, decisions: ToolDecision[], remember: string[] = []) {

@@ -2,10 +2,11 @@ import { useRef, useState, type RefObject } from 'react';
 import type { DraftImage } from './imageTypes';
 import type { MaterialRef } from './cloudReceiveTypes';
 
-export interface ComposerDraft { text: string; images: DraftImage[]; materials: MaterialRef[] }
+export interface ComposerDraft { text: string; images: DraftImage[]; materials: MaterialRef[]; textRevision: number }
 /** One authoritative input per session; material drafts persist only within this browser tab. */
 export function useConversationDrafts(selected: RefObject<string>, projectId?: string) {
   const source = useRef<Record<string, ComposerDraft>>({});
+  const textRevision = useRef(0);
   const [, repaint] = useState(0);
   const [pending, setPending] = useState<Record<string,string[]>>({});
   const draftRef = useRef<Record<string,string>>({});
@@ -20,7 +21,7 @@ export function useConversationDrafts(selected: RefObject<string>, projectId?: s
     catch { console.warn('cloud_material_draft_read_failed'); }
     const materials = Array.isArray(stored?.materials) ? stored.materials.filter(value => value && typeof value.material_id === 'string' &&
       typeof value.title === 'string' && typeof value.size === 'number' && typeof value.receive_id === 'string') : [];
-    return source.current[id] = { text: typeof stored?.text === 'string' ? stored.text : '', images: [], materials };
+    return source.current[id] = { text: typeof stored?.text === 'string' ? stored.text : '', images: [], materials, textRevision: ++textRevision.current };
   }
   function project() {
     draftRef.current = Object.fromEntries(Object.entries(source.current).map(([id,input])=>[id,input.text]));
@@ -38,7 +39,7 @@ export function useConversationDrafts(selected: RefObject<string>, projectId?: s
     repaint(value => value + 1);
   }
   function writeDraft(text: string, id = selected.current) {
-    source.current[id] = { ...input(id), text }; publish(id);
+    source.current[id] = { ...input(id), text, textRevision: ++textRevision.current }; publish(id);
   }
   function writeImages(images: DraftImage[], id = selected.current) {
     source.current[id] = { ...input(id), images }; publish(id);
@@ -48,7 +49,7 @@ export function useConversationDrafts(selected: RefObject<string>, projectId?: s
   }
   function appendDraft(text: string, images: DraftImage[], id = selected.current) {
     const before = input(id);
-    source.current[id] = {...before,text:[before.text,text].filter(Boolean).join('\n\n'),images:[...before.images,...images]}; publish(id);
+    source.current[id] = {...before,text:[before.text,text].filter(Boolean).join('\n\n'),images:[...before.images,...images],textRevision:++textRevision.current}; publish(id);
   }
   function moveDraft(from: string, to: string) {
     source.current[to] = input(from);
@@ -62,5 +63,5 @@ export function useConversationDrafts(selected: RefObject<string>, projectId?: s
     publish(id); setPending({ ...pendingRef.current });
   }
   return { drafts: draftRef.current, pending, draftRef, imageRef, materialRef, pendingRef, writeDraft, writeImages,
-    writeMaterials, appendDraft, moveDraft, writePending, forget };
+    writeMaterials, appendDraft, moveDraft, writePending, forget, textRevision: (id: string) => input(id).textRevision };
 }

@@ -6,7 +6,7 @@ import type { CleanupCategory, CleanupPolicy, CleanupResult } from './cacheClean
 import { sessionSyncPollMs } from './uiSettings';
 
 type Identity = { requestId: string; instanceId: string; categories: CleanupCategory[] };
-type Operation = Identity & { phase: 'submitting' | 'checking' | 'finished' | 'unknown'; result?: CleanupResult; error?: string };
+type Operation = Identity & { phase: 'submitting' | 'checking' | 'finished' | 'unknown'; result?: CleanupResult; error?: string; reason?: string };
 const storageKey = 'naiyue.cache-cleanup.last';
 const unknown = '无法确认原操作结果。';
 
@@ -113,7 +113,7 @@ export function useCacheCleanup(api: CacheCleanupApi, instanceId: string, open: 
       publish({ ...next, phase: 'finished', result });
     } catch (error) {
       if (error instanceof ApiError && !['http_failed', 'command_result_unavailable', 'operation_failed'].includes(error.code)) {
-        publish({ ...next, phase: 'finished', error: error.code });
+        publish({ ...next, phase: 'finished', error: error.code, reason: error.reason });
       } else {
         publish({ ...next, phase: 'checking' });
       }

@@ -96,7 +96,7 @@ it('persists mouse drag order without switching sessions or changing pin members
 it('requires deletion confirmation, then clears the selected session and its draft', async () => {
   const { api } = setup();
   fireEvent.click(await screen.findByRole('button', { name: '会话1 A' }));
-  await waitFor(() => expect(api.session).toHaveBeenCalledWith('one'));
+  await waitFor(() => expect(api.session).toHaveBeenCalledWith('one', expect.any(AbortSignal)));
   const editor = screen.getByRole('textbox', { name: '消息' });
   fireEvent.change(editor, { target: { value: 'private draft' } });
   await menu('会话1');
@@ -122,7 +122,7 @@ it.each([
 ])('keeps drafts and deletion intact for $code', async ({ code, notice }) => {
   const { api } = setup();
   fireEvent.click(await screen.findByRole('button', { name: '会话1 A' }));
-  await waitFor(() => expect(api.session).toHaveBeenCalledWith('one'));
+  await waitFor(() => expect(api.session).toHaveBeenCalledWith('one', expect.any(AbortSignal)));
   const editor = screen.getByRole('textbox', { name: '消息' });
   fireEvent.change(editor, { target: { value: 'keep this task' } });
   vi.mocked(api.deleteSession).mockRejectedValueOnce(new ApiError(code));

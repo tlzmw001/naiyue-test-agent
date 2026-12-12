@@ -54,6 +54,10 @@ export function useSessionCreation(api: WebApi) {
       progress?.(view);
       return view;
     } catch (error) {
+      if (error instanceof ApiError && error.code === 'session_not_found') {
+        attempt.current = null; setLocked(false);
+        throw new ApiError('created_session_unavailable');
+      }
       if (error instanceof ApiError && ['project_trust_required', 'project_execution_unavailable'].includes(error.code)) {
         attempt.current = null; setLocked(false);
       }

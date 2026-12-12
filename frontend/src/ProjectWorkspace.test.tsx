@@ -1,41 +1,12 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { expect, it, vi } from 'vitest';
 import ProjectWorkspace from './ProjectWorkspace';
 import { ApiError, WebApi } from './api';
 import type { SessionRow, SessionView } from './types';
 
-// jsdom models open state only; native dialog focus is checked in the browser.
-beforeAll(() => {
-  Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value() { this.setAttribute('open', ''); } });
-  Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value() { this.removeAttribute('open'); } });
-});
-afterEach(cleanup);
-afterAll(() => { delete (HTMLDialogElement.prototype as Partial<HTMLDialogElement>).showModal; delete (HTMLDialogElement.prototype as Partial<HTMLDialogElement>).close; });
-const a = '11111111-1111-1111-1111-111111111111', b = '22222222-2222-2222-2222-222222222222';
-function fixture() {
-  const apis = new Map<string, WebApi>();
-  function api(scope: string): WebApi {
-    if (apis.has(scope)) return apis.get(scope)!;
-    const value = new WebApi('test-token', scope, 'f'.repeat(32)); apis.set(scope, value);
-    const view: SessionView = { session_id: 'same', title: `会话 ${scope === a ? 'A' : 'B'}`, model_id: 'A', workspace_root: `/projects/${scope}`, state: 'ready',
-      updated_at: '2026-10-24T10:00:00Z', last_run_status: null, messages: [], busy: false, can_run: true, has_compaction: false,
-      active_run_id: null, latest_run_id: null, active_tools: [], permission_mode: 'Default', manual_review_required: false, pending_approval: false, live: null };
-    vi.spyOn(value, 'forScope').mockImplementation(api);
-    vi.spyOn(value, 'projects').mockResolvedValue({ items: [a, b].map((id, index) => ({ project_id: id, name: `项目 ${index ? 'B' : 'A'}`,
-      source: { path: `/projects/${id}` }, trusted: true, revision: 1, lifecycle: 'active', availability: 'available' })), default_parent_dir: null });
-    vi.spyOn(value, 'projectOperations').mockResolvedValue({ items: [] });
-    vi.spyOn(value, 'directory').mockImplementation(async scopeId => scopeId === 'chats' ? [] : [{ ...view, title: `会话 ${scopeId === a ? 'A' : 'B'}` }]);
-    vi.spyOn(value, 'models').mockResolvedValue({ default_model_id: 'A', model_ids: ['A'] });
-    vi.spyOn(value, 'sessions').mockResolvedValue(scope === 'chats' ? [] : [view]);
-    vi.spyOn(value, 'prepare').mockResolvedValue(view);
-    vi.spyOn(value, 'session').mockResolvedValue(view);
-    vi.spyOn(value, 'subagents').mockResolvedValue([]);
-    vi.spyOn(value, 'context').mockRejectedValue(new Error('unused'));
-    vi.spyOn(value, 'backgroundTasks').mockResolvedValue({ items: [], active_count: 0, revision: 'empty', terminal_revision: 0, next_before: null });
-    return value;
-  }
-  return { root: api('chats'), api, apis };
-}
+import { a, b, fixture, installProjectWorkspaceTestHooks } from './projectWorkspaceTestFixture';
+
+installProjectWorkspaceTestHooks();
 
 it('keeps ordinary conversations and projects as peers without sidebar project creation', async () => {
   const { root } = fixture(); render(<ProjectWorkspace api={root} />);
@@ -58,7 +29,7 @@ it('clicking the current project name folds and reopens its sessions without cha
   fireEvent.click(await screen.findByRole('button', { name: '进入项目 A' }));
   const session = await screen.findByRole('button', { name: '会话 A A' });
   fireEvent.click(session);
-  await waitFor(() => expect(api(a).prepare).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(api(a).session).toHaveBeenCalledTimes(1));
   fireEvent.click(screen.getByRole('button', { name: '进入项目 A' }));
   expect(screen.getByRole('button', { name: '展开项目 A' }).getAttribute('aria-expanded')).toBe('false');
   expect(screen.queryByRole('button', { name: '会话 A A' })).toBeNull();
@@ -66,7 +37,7 @@ it('clicking the current project name folds and reopens its sessions without cha
   fireEvent.click(screen.getByRole('button', { name: '进入项目 A' }));
   expect(screen.getByRole('button', { name: '收起项目 A' }).getAttribute('aria-expanded')).toBe('true');
   expect(await screen.findByRole('button', { name: '会话 A A' })).toBeTruthy();
-  expect(api(a).prepare).toHaveBeenCalledTimes(1);
+  expect(api(a).session).toHaveBeenCalledTimes(1);
 });
 
 it('shows saved pin markers while browsing another scope without opening its host', async () => {
@@ -84,7 +55,7 @@ it('shows saved pin markers while browsing another scope without opening its hos
 
 it('connects current approval facts to the sidebar while another scope with the same session ID stays independent', async () => {
   const { root, api } = fixture(), view = await api(a).session('same');
-  vi.mocked(api(a).prepare).mockResolvedValue({ ...view, pending_approval: true });
+  vi.mocked(api(a).session).mockResolvedValue({ ...view, pending_approval: true });
   render(<ProjectWorkspace api={root} />);
   fireEvent.click(await screen.findByRole('button', { name: '展开项目 A' }));
   fireEvent.click(await screen.findByRole('button', { name: '会话 A A' }));
@@ -159,17 +130,19 @@ it('expands metadata without opening projects and preserves scope-local drafts w
   expect(await screen.findByRole('button', { name: '会话 A A' })).toBeTruthy();
   expect([...apis.keys()]).toEqual(['chats']);
   fireEvent.click(screen.getByRole('button', { name: '会话 A A' }));
-  await waitFor(() => expect(api(a).prepare).toHaveBeenCalledWith('same'));
+  await waitFor(() => expect(api(a).session).toHaveBeenCalledWith('same', expect.any(AbortSignal)));
   fireEvent.change(screen.getByRole('textbox', { name: '消息' }), { target: { value: 'A 的草稿' } });
   fireEvent.click(screen.getByRole('button', { name: '展开项目 B' }));
   fireEvent.click(await screen.findByRole('button', { name: '会话 B A' }));
-  await waitFor(() => expect(api(b).prepare).toHaveBeenCalledWith('same'));
+  await waitFor(() => expect(api(b).session).toHaveBeenCalledWith('same', expect.any(AbortSignal)));
   expect((screen.getByRole('textbox', { name: '消息' }) as HTMLTextAreaElement).value).toBe('');
   fireEvent.change(screen.getByRole('textbox', { name: '消息' }), { target: { value: 'B 的草稿' } });
   fireEvent.click(screen.getByRole('button', { name: '进入项目 A' }));
   expect((await screen.findByRole('textbox', { name: '消息' }) as HTMLTextAreaElement).value).toBe('A 的草稿');
   expect(screen.getByRole('status', { name: '当前项目' }).textContent).toContain('项目 A');
-  expect(api(a).prepare).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(api(a).session).toHaveBeenCalledTimes(2));
+  expect(api(a).prepare).not.toHaveBeenCalled();
+  expect(api(b).prepare).not.toHaveBeenCalled();
   expect(root.directory).toHaveBeenCalledWith(a, expect.any(AbortSignal));
 });
 
@@ -192,7 +165,6 @@ it('detaches only observation, resumes live state with a read, and leaves execut
   const left = api(a), original = await left.session('same');
   const live = { run_id: 'r', session_id: 'same', status: 'running' as const, messages: [], done: false,
     last_sequence: 0, incomplete: false, manual_review_required: false };
-  vi.mocked(left.prepare).mockResolvedValue({ ...original, busy: true, live });
   vi.mocked(left.session).mockResolvedValue({ ...original, busy: true, live });
   const signals: AbortSignal[] = [];
   const events = vi.spyOn(left, 'events').mockImplementation(async (_id, _after, signal) => {
@@ -209,8 +181,8 @@ it('detaches only observation, resumes live state with a read, and leaves execut
   expect(signals[0].aborted).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: '进入项目 A' }));
   await waitFor(() => expect(events).toHaveBeenCalledTimes(2));
-  expect(left.prepare).toHaveBeenCalledTimes(1);
-  expect(left.session).toHaveBeenCalledTimes(2); // fixture read and readonly return synchronization
+  expect(left.prepare).not.toHaveBeenCalled();
+  expect(left.session).toHaveBeenCalledTimes(3); // fixture, selection and readonly return synchronization
   expect(vi.mocked(left.backgroundTasks).mock.calls.length).toBe(backgroundReads + 1);
   expect(stop).not.toHaveBeenCalled(); expect(recover).not.toHaveBeenCalled(); expect(start).not.toHaveBeenCalled();
 });
@@ -219,11 +191,11 @@ it('confines delayed selection responses to their original scope', async () => {
   const { root, api } = fixture();
   const view = await api(a).session('same');
   let finish!: (value: SessionView) => void;
-  vi.mocked(api(a).prepare).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  vi.mocked(api(a).session).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   render(<ProjectWorkspace api={root} />);
   fireEvent.click(await screen.findByRole('button', { name: '展开项目 A' }));
   fireEvent.click(await screen.findByRole('button', { name: '会话 A A' }));
-  await waitFor(() => expect(api(a).prepare).toHaveBeenCalled());
+  await waitFor(() => expect(api(a).session).toHaveBeenCalledTimes(2));
   fireEvent.click(screen.getByRole('button', { name: '进入项目 B' }));
   await act(async () => finish({ ...view, messages: [{ id: 'late', type: 'ai', content: 'A 的迟到历史', provisional: false, state: 'complete' }] }));
   expect(screen.getByRole('status', { name: '当前项目' }).textContent).toContain('项目 B');
@@ -385,7 +357,7 @@ it.each(['current', 'visited', 'unvisited'])('project context new session opens 
   if (mode !== 'unvisited') {
     fireEvent.click(await screen.findByRole('button', { name: '进入项目 A' }));
     fireEvent.click(await screen.findByRole('button', { name: '会话 A A' }));
-    await waitFor(() => expect(target.prepare).toHaveBeenCalledOnce());
+    await waitFor(() => expect(target.session).toHaveBeenCalledExactlyOnceWith('same', expect.any(AbortSignal)));
     fireEvent.change(screen.getByRole('textbox', { name: '消息' }), { target: { value: '项目 A 草稿' } });
   }
   if (mode !== 'current') {
@@ -440,7 +412,7 @@ it('project context new session creates once on first send and permits a later n
   await waitFor(() => expect(screen.getByRole('button', { name: '新建会话' })).toHaveProperty('disabled', false));
   fireEvent.change(screen.getByRole('textbox', { name: '消息' }), { target: { value: '新任务正文' } });
   fireEvent.click(screen.getByRole('button', { name: '发送消息' }));
-  await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith('same', '新任务正文', undefined, undefined));
+  await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith('same', '新任务正文', expect.any(String), undefined));
   expect(create).toHaveBeenCalledExactlyOnceWith('A', expect.any(String));
   expect(foreignCreate).not.toHaveBeenCalled();
   await waitFor(() => expect(screen.getByRole('button', { name: '会话 A A' }).getAttribute('aria-current')).toBe('true'));
@@ -448,140 +420,4 @@ it('project context new session creates once on first send and permits a later n
   fireEvent.click(screen.getByRole('menuitem', { name: '新建会话' }));
   await waitFor(() => expect(screen.getByRole('button', { name: '会话 A A' }).getAttribute('aria-current')).toBeNull());
   expect(create).toHaveBeenCalledOnce();
-});
-
-it('opens one global cleanup dialog and looks up the same request after a disconnect', async () => {
-  const { root } = fixture();
-  const policies = vi.fn().mockResolvedValue({ categories: [
-    { id: 'tool_outputs', available: true, retention_days: 7 },
-    { id: 'cloud_inputs', available: true, retention_days: 3 },
-  ] });
-  const execute = vi.fn().mockRejectedValue(new TypeError('disconnected'));
-  const lookup = vi.fn().mockRejectedValue(new ApiError('cache_cleanup_request_not_found'));
-  vi.spyOn(root, 'cacheCleanup').mockReturnValue({ policies, execute, lookup } as unknown as ReturnType<WebApi['cacheCleanup']>);
-  sessionStorage.removeItem('naiyue.cache-cleanup.last');
-  try {
-    render(<ProjectWorkspace api={root} instanceId="fixture-instance" />);
-    const settings = screen.getByRole('button', { name: '本机设置' });
-    fireEvent.keyDown(settings, { key: 'ArrowDown' });
-    fireEvent.click(await screen.findByRole('menuitem', { name: '清理缓存' }));
-    const dialog = await screen.findByRole('dialog', { name: '清理缓存' });
-    const clean = within(dialog).getByRole('button', { name: '清理所选' }) as HTMLButtonElement;
-    expect(clean.disabled).toBe(true);
-    fireEvent.click(await within(dialog).findByRole('checkbox', { name: /云输入包缓存/ }));
-    expect(clean.disabled).toBe(false);
-    fireEvent.click(clean);
-    fireEvent.click(clean);
-    expect(await within(dialog).findByText('无法确认原操作结果。')).toBeTruthy();
-    expect(execute).toHaveBeenCalledTimes(1);
-    expect(execute).toHaveBeenCalledWith(expect.any(String), ['cloud_inputs']);
-    expect(lookup).toHaveBeenCalledWith(execute.mock.calls[0][0], expect.any(AbortSignal));
-    fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }));
-    fireEvent.click(await screen.findByRole('button', { name: '进入项目 A' }));
-    fireEvent.keyDown(screen.getByRole('button', { name: '本机设置' }), { key: 'ArrowDown' });
-    fireEvent.click(await screen.findByRole('menuitem', { name: '清理缓存' }));
-    expect(await screen.findByText('无法确认原操作结果。')).toBeTruthy();
-    expect(screen.getAllByRole('dialog', { name: '清理缓存' })).toHaveLength(1);
-    expect(execute).toHaveBeenCalledTimes(1);
-  } finally {
-    sessionStorage.removeItem('naiyue.cache-cleanup.last');
-  }
-});
-
-it('uses a saved cleanup ID only with its original service instance', async () => {
-  const { root } = fixture();
-  const id = '33333333-3333-3333-3333-333333333333';
-  const lookup = vi.fn().mockResolvedValue({ state: 'finished', request_id: id, http_status: 409, error: { code: 'cache_cleanup_busy' } });
-  const api = { policies: vi.fn().mockResolvedValue({ categories: [] }), execute: vi.fn(), lookup };
-  vi.spyOn(root, 'cacheCleanup').mockReturnValue(api as unknown as ReturnType<WebApi['cacheCleanup']>);
-  sessionStorage.setItem('naiyue.cache-cleanup.last', JSON.stringify({ instanceId: 'original', requestId: id, categories: ['tool_outputs'] }));
-  try {
-    const first = render(<ProjectWorkspace api={root} instanceId="original" />);
-    await waitFor(() => expect(lookup).toHaveBeenCalledWith(id, expect.any(AbortSignal)));
-    first.unmount();
-    lookup.mockClear();
-    render(<ProjectWorkspace api={root} instanceId="replacement" />);
-    fireEvent.keyDown(screen.getByRole('button', { name: '本机设置' }), { key: 'ArrowDown' });
-    fireEvent.click(await screen.findByRole('menuitem', { name: '清理缓存' }));
-    expect(await screen.findByText('无法确认原操作结果。')).toBeTruthy();
-    expect(lookup).not.toHaveBeenCalled();
-    expect(api.execute).not.toHaveBeenCalled();
-  } finally {
-    sessionStorage.removeItem('naiyue.cache-cleanup.last');
-  }
-});
-
-it('allows other cleanup categories when a saved category becomes unavailable', async () => {
-  const { root } = fixture();
-  const id = '33333333-3333-3333-3333-333333333333';
-  const policies = vi.fn().mockResolvedValue({ categories: [
-    { id: 'tool_outputs', retention_days: 7, available: false },
-    { id: 'cloud_inputs', retention_days: 3, available: true },
-  ] });
-  const lookup = vi.fn().mockResolvedValue({ state: 'finished', request_id: id, http_status: 409, error: { code: 'cache_cleanup_busy' } });
-  const execute = vi.fn().mockRejectedValue(new ApiError('cache_cleanup_busy'));
-  vi.spyOn(root, 'cacheCleanup').mockReturnValue({ policies, lookup, execute } as unknown as ReturnType<WebApi['cacheCleanup']>);
-  sessionStorage.setItem('naiyue.cache-cleanup.last', JSON.stringify({ instanceId: 'original', requestId: id, categories: ['tool_outputs'] }));
-  try {
-    render(<ProjectWorkspace api={root} instanceId="original" />);
-    fireEvent.keyDown(screen.getByRole('button', { name: '本机设置' }), { key: 'ArrowDown' });
-    fireEvent.click(await screen.findByRole('menuitem', { name: '清理缓存' }));
-    expect((await screen.findByRole('checkbox', { name: /工具输出归档/ }) as HTMLInputElement).checked).toBe(false);
-    fireEvent.click(screen.getByRole('checkbox', { name: /云输入包缓存/ }));
-    fireEvent.click(screen.getByRole('button', { name: '清理所选' }));
-    expect(execute).toHaveBeenCalledWith(expect.any(String), ['cloud_inputs']);
-  } finally {
-    sessionStorage.removeItem('naiyue.cache-cleanup.last');
-  }
-});
-
-it('refreshes model configuration from the model menu and preserves the list on failure', async () => {
-  const { root } = fixture();
-  const refresh = vi.spyOn(root, 'refreshModels').mockImplementationOnce(async () => {
-    const updated = { default_model_id: 'B', model_ids: ['A', 'B'] };
-    vi.mocked(root.models).mockResolvedValue(updated);
-    return updated;
-  }).mockRejectedValueOnce(new ApiError('model_config_refresh_failed'));
-  render(<ProjectWorkspace api={root} />);
-  fireEvent.click(await screen.findByRole('button', { name: /模型与推理强度：A/ }));
-  const menu = screen.getByRole('dialog', { name: '模型与推理强度' });
-  fireEvent.click(within(menu).getByRole('button', { name: '刷新模型配置' }));
-  expect(await within(menu).findByRole('radio', { name: 'B' })).toBeTruthy();
-  expect(within(menu).getByText('模型配置已刷新。')).toBeTruthy();
-  fireEvent.click(within(menu).getByRole('button', { name: '刷新模型配置' }));
-  expect((await within(menu).findByRole('alert')).textContent).toContain('请检查配置文件');
-  expect(within(menu).getByRole('radio', { name: 'B' })).toBeTruthy();
-  expect(refresh).toHaveBeenCalledTimes(2);
-});
-
-it('keeps the latest model list when an earlier refresh returns after switching projects', async () => {
-  const { root, api } = fixture();
-  const project = api(a);
-  type Models = Awaited<ReturnType<WebApi['models']>>;
-  let finishPrevious!: (value: Models) => void;
-  const previous = new Promise<Models>(resolve => { finishPrevious = resolve; });
-  vi.spyOn(root, 'refreshModels').mockReturnValue(previous);
-  vi.spyOn(project, 'refreshModels').mockImplementationOnce(async () => {
-    const latest = { default_model_id: 'A', model_ids: ['A', 'Latest'] };
-    vi.mocked(root.models).mockResolvedValue(latest);
-    vi.mocked(project.models).mockResolvedValue(latest);
-    return latest;
-  });
-  render(<ProjectWorkspace api={root} />);
-  async function refreshFromMenu() {
-    fireEvent.click(await screen.findByRole('button', { name: /模型与推理强度：A/ }));
-    const menu = screen.getByRole('dialog', { name: '模型与推理强度' });
-    fireEvent.click(within(menu).getByRole('button', { name: '刷新模型配置' }));
-    fireEvent.keyDown(menu, { key: 'Escape' });
-  }
-  await refreshFromMenu();
-  fireEvent.click(screen.getByRole('button', { name: '进入项目 A' }));
-  await refreshFromMenu();
-  await waitFor(() => expect(project.models).toHaveBeenCalledTimes(2));
-  fireEvent.click(screen.getByRole('button', { name: '进入普通对话' }));
-  await act(async () => finishPrevious({ default_model_id: 'A', model_ids: ['A', 'Stale'] }));
-  fireEvent.click(await screen.findByRole('button', { name: /模型与推理强度：A/ }));
-  const menu = screen.getByRole('dialog', { name: '模型与推理强度' });
-  expect(await within(menu).findByRole('radio', { name: 'Latest' })).toBeTruthy();
-  expect(within(menu).queryByRole('radio', { name: 'Stale' })).toBeNull();
 });

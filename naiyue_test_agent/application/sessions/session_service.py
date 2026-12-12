@@ -261,14 +261,14 @@ class SessionService:
         return session, run
 
 
-    async def arun(self, agent, session_id, messages, *, run_id=None, max_concurrency=4, expected_conversation_revision=None, prepared_admission=None):
+    async def arun(self, agent, session_id, messages, *, run_id=None, max_concurrency=4, expected_conversation_revision=None, prepared_admission=None, command_identity=None, admitted=None):
         validate_tool_concurrency(max_concurrency)
         if prepared_admission is None:
             prepared_admission = await self.prepare_admission(session_id)
             await self.confirm_admission(prepared_admission)
         session, run = self._admit(session_id, run_id, 'message', expected_conversation_revision=expected_conversation_revision, prepared_admission=prepared_admission)
         return await session.lifecycle.arun(agent, messages, run=run,
-                                   max_concurrency=max_concurrency)
+                                   max_concurrency=max_concurrency, command_identity=command_identity, admitted=admitted)
 
     async def acompact(self, agent, session_id, *, run_id=None, prepared_admission=None):
         with self._lock:
@@ -292,16 +292,22 @@ class SessionService:
             remember_approved=remember_approved, stop=stop)
 
     def create_session(self, model_id: str) -> str:
+        return self._create_session(model_id, self._default_creation_root())
+
+    def _default_creation_root(self):
         if self._project is not None and self._project.canonical_root is None:
             from naiyue_test_agent.contracts.projects import ProjectError
             raise ProjectError('project_execution_unavailable')
-        root = self._project.canonical_root if self._fixed_execution and self._project else None
-        return self._create_session(model_id, root)
+        return self._project.canonical_root if self._fixed_execution and self._project else None
 
     def create_workspace_session(self, model_id: str, workspace_root: str | Path) -> str:
         return self._create_session(model_id, resolve_workspace_root(workspace_root))
 
-    def _create_session(self, model_id: str, workspace_root: Path | None,*,session_id=None) -> str:
+    def _create_with_receipt(self, model_id, workspace_root, command_identity):
+        root = self._default_creation_root() if workspace_root is None else resolve_workspace_root(workspace_root)
+        return self._create_session(model_id, root, command_identity=command_identity)
+
+    def _create_session(self, model_id: str, workspace_root: Path | None,*,session_id=None,command_identity=None) -> str:
         if self._fixed_execution:
             from naiyue_test_agent.contracts.projects import ProjectError
             expected = self._project.canonical_root if self._project else None
@@ -322,12 +328,17 @@ class SessionService:
             self._sessions[session_id] = session
         try:
             if self._persistence is not None:
-                self._persistence.storage.sessions.create(session_id, {
+                saved = self._persistence.storage.sessions.create(session_id, {
                     'thread_id': session.get_thread_id(), 'model_id': model_id,
                     'workspace_root': workspace_root, 'project_id': state.project_id,
                     'execution_binding': state.execution_binding,
                     'execution_root_kind': state.execution_root.kind if state.execution_root else None, 'active_tool_names': session.get_active_tools(),
-                    'permission_mode': session.get_permission_mode()})
+                    'permission_mode': session.get_permission_mode()},
+                    **({'command_identity': command_identity} if command_identity is not None else {}))
+                if command_identity is not None and saved != session_id:
+                    with self._lock:
+                        self._sessions.pop(session_id, None)
+                    return saved
         except BaseException:
             with self._lock:
                 self._sessions.pop(session_id, None)

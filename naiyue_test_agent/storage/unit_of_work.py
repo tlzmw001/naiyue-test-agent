@@ -73,6 +73,7 @@ class RunUnitOfWork:
                 purge(connection,session_id)
                 from .cloud_local import purge as purge_cloud
                 purge_cloud(connection,session_id)
+                connection.execute('DELETE FROM naiyue_message_admissions WHERE session_id=?', (session_id,))
                 connection.execute('DELETE FROM naiyue_sessions WHERE session_id=?', (session_id,))
             except sqlite3.Error as error:
                 logger.error('session_delete_failed error_type=%s', type(error).__name__)

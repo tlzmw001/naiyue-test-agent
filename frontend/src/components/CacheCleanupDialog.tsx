@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import type { useCacheCleanup } from '../useCacheCleanup';
 import type { CleanupCategory, CleanupCounts, CleanupDetail } from '../cacheCleanupTypes';
 import styles from './CacheCleanupDialog.module.css';
+import { ApiError, errorText } from '../api';
 
 const labels: Record<CleanupCategory, string> = { tool_outputs: '工具输出归档', cloud_inputs: '云输入包缓存' };
 const stops: Record<string, string> = {
@@ -13,7 +14,6 @@ const errors: Record<string, string> = {
   cache_cleanup_busy: '另一次清理正在执行。',
   cache_cleanup_category_unavailable: '所选类别当前不可用，请重新读取策略。',
   cache_cleanup_result_budget: '本机服务的响应容量不足，无法开始清理。',
-  request_window_full: '本机服务的请求容量已满。',
   service_instance_mismatch: '本机服务已重启，无法确认原操作结果。',
 };
 const outcomes = { skipped: '已跳过', failed: '失败', unconfirmed: '未确认' };
@@ -69,7 +69,9 @@ export default function CacheCleanupDialog({ cleanup, close }: { cleanup: Return
       {operation.error ? errors[operation.error] ?? cleanup.unknown : cleanup.unknown}{' '}
       {cleanup.canRecheck && <button type="button" onClick={cleanup.recheck}>重新查询结果</button>}
     </p>}
-    {operation?.phase === 'finished' && operation.error && <p role="alert">{errors[operation.error] ?? `清理请求失败（${operation.error}）。`}</p>}
+    {operation?.phase === 'finished' && operation.error && <p role="alert">{operation.error === 'request_window_full'
+      ? errorText(new ApiError(operation.error, operation.reason))
+      : errors[operation.error] ?? `清理请求失败（${operation.error}）。`}</p>}
     {result && <section aria-label="清理结果">
       <h3 role="status">{result.status === 'completed' ? '清理完成' : result.status === 'partial' ? '清理部分完成' : '清理失败'}</h3>
       <p><Counts value={result.totals} /></p>

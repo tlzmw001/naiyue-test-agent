@@ -15,7 +15,7 @@ from test_service_ownership import options
 
 
 @asynccontextmanager
-async def service_clients(monkeypatch, tmp_path, model, **changes):
+async def service_clients(monkeypatch, tmp_path, model, *, shutdown=None, **changes):
     assets = tmp_path / 'assets'
     assets.mkdir()
     (assets / 'index.html').write_text('<html>fixture</html>')
@@ -24,7 +24,7 @@ async def service_clients(monkeypatch, tmp_path, model, **changes):
     async def factory():
         async with multi_app(monkeypatch, tmp_path, model) as (application, calls):
             yield application
-    app = create_service_app(config, application_factory=factory)
+    app = create_service_app(config, application_factory=factory, shutdown=shutdown)
     async with app.router.lifespan_context(app):
         record = read_discovery(config)
         headers = {'Authorization': f'Bearer {record.access_token}', 'Origin': record.origin}
@@ -38,6 +38,123 @@ async def service_clients(monkeypatch, tmp_path, model, **changes):
 
 def command():
     return {'X-Request-ID': str(uuid4())}
+
+
+def test_full_window_does_not_block_shutdown(monkeypatch, tmp_path):
+    async def scenario():
+        calls = []
+        async with service_clients(monkeypatch, tmp_path, StreamingToolModel(replies=[]),
+                max_receipts=1, shutdown=lambda: calls.append('shutdown')) as (a, b, app, _):
+            url = '/api/v1/scopes/chats/sessions'
+            created = await a.post(url, json={'model_id': 'A'}, headers=command())
+            original = command()
+            assert (await a.delete(url + '/' + created.json()['session_id'], headers=original)).status_code == 200
+            blocked = await a.post(url, json={'model_id': 'A'}, headers=command())
+            assert blocked.status_code == 409
+            stop = '/api/v1/shutdown'
+            assert (await a.post(stop, headers=original)).status_code == 409
+            request = command()
+            assert (await a.post(stop, headers={**request, 'Origin': 'https://evil.example'})).status_code == 403
+            responses = await asyncio.gather(a.post(stop, headers=request), b.post(stop, headers=request))
+            assert [item.status_code for item in responses] == [200, 200]
+            assert calls == ['shutdown']
+            assert len(app.state.receipts.entries) == 1
+            assert app.state.receipts.reserved == 0
+            assert blocked.json()['error'] == {'code': 'request_window_full', 'reason': 'service_count'}
+            assert (await a.get(url)).json() == []
+    asyncio.run(scenario())
+
+
+def test_full_service_and_delivery_windows_preserve_first_stop_receipt(monkeypatch, tmp_path):
+    async def scenario():
+        entered, release = asyncio.Event(), asyncio.Event()
+        model = StreamingToolModel(replies=[AIMessage(content='done')], entered=entered, release=release)
+        async with service_clients(monkeypatch, tmp_path, model, max_receipts=3) as (a, b, app, _):
+            base = '/api/v1/scopes/chats'
+            sid = (await a.post(base + '/sessions', headers=command(), json={'model_id': 'A'})).json()['session_id']
+            headers = command()
+            response = await a.post(f'{base}/sessions/{sid}/runs', headers=headers,
+                json={'request_id': headers['X-Request-ID'], 'text': 'start'})
+            rid = response.json()['run_id']
+            endpoint = f'{base}/runs/{rid}/controls'
+            try:
+                await asyncio.wait_for(entered.wait(), 5)
+                queued = command()
+                assert (await a.post(endpoint, headers=queued, json={
+                    'request_id': queued['X-Request-ID'], 'kind': 'follow_up', 'text': 'keep me'})).status_code == 202
+                delivery = app.state.scopes.services['chats'].delivery
+                stub = (sid, 'protected')
+                delivery.receipts[stub] = ('protected', {'session_id': sid})
+                monkeypatch.setattr(delivery, 'settings', delivery.settings.model_copy(update={'max_receipts': 1}))
+                headers = command()
+                body = {'request_id': headers['X-Request-ID'], 'kind': 'stop'}
+                assert len(app.state.receipts.entries) == 3
+                first = await a.post(endpoint, headers=headers, json=body)
+                assert first.status_code == 202 and first.json()['retained'] == ['keep me']
+                repeat = await b.post(endpoint, headers=headers, json=body)
+                assert repeat.json() == first.json()
+                assert set(delivery.receipts) == {stub}
+                assert len(app.state.receipts.entries) == 3
+                assert app.state.receipts.stop_command is None
+            finally:
+                release.set()
+    asyncio.run(scenario())
+
+
+def test_message_receipt_waits_for_durable_registration(monkeypatch, tmp_path):
+    from threading import Event
+
+    async def scenario():
+        marking, model_entered = asyncio.Event(), asyncio.Event()
+        commit, release_model = Event(), asyncio.Event()
+        model = StreamingToolModel(replies=[AIMessage(content='done')], entered=model_entered, release=release_model)
+        async with service_clients(monkeypatch, tmp_path, model) as (a, _, app, _):
+            base = '/api/v1/scopes/chats'
+            sid = (await a.post(base + '/sessions', headers=command(), json={'model_id': 'A'})).json()['session_id']
+            service = app.state.scopes.services['chats']
+            storage = service.application.sessions._persistence.storage
+            original = storage.sessions.mark_running
+            loop = asyncio.get_running_loop()
+
+            def wait_for_commit(*args, **kwargs):
+                loop.call_soon_threadsafe(marking.set)
+                assert commit.wait(5)
+                return original(*args, **kwargs)
+
+            monkeypatch.setattr(storage.sessions, 'mark_running', wait_for_commit)
+            headers = command()
+            request_id = headers['X-Request-ID']
+            send = asyncio.create_task(a.post(f'{base}/sessions/{sid}/runs', headers=headers,
+                json={'request_id': request_id, 'text': 'start'}))
+            try:
+                await asyncio.wait_for(marking.wait(), 5)
+                job = service.delivery.active_by_session[sid]
+                assert job.run_id is not None and not job.started.done()
+                assert not model.seen
+                commit.set()
+                reply = await asyncio.wait_for(asyncio.shield(send), 5)
+                assert reply.status_code == 202 and reply.json()['run_id'] == job.run_id
+                assert storage.sessions.message_admission(sid, request_id)['run_id'] == job.run_id
+                await asyncio.wait_for(model_entered.wait(), 5)
+            finally:
+                commit.set()
+                release_model.set()
+                await asyncio.gather(send, return_exceptions=True)
+    asyncio.run(scenario())
+
+
+def test_creation_rechecks_session_after_delete_instead_of_returning_stale_201(monkeypatch, tmp_path):
+    async def scenario():
+        async with service_clients(monkeypatch, tmp_path, StreamingToolModel(replies=[])) as (a, b, _, _):
+            url = '/api/v1/scopes/chats/sessions'
+            original = command()
+            created = await a.post(url, headers=original, json={'model_id': 'A'})
+            assert created.status_code == 201
+            assert (await b.delete(url + '/' + created.json()['session_id'], headers=command())).status_code == 200
+            repeat = await a.post(url, headers=original, json={'model_id': 'A'})
+            assert repeat.status_code == 404 and repeat.json()['error']['code'] == 'session_not_found'
+            assert (await a.get(url)).json() == []
+    asyncio.run(scenario())
 
 
 def test_handshake_and_existing_auth_boundaries(monkeypatch, tmp_path):
@@ -122,9 +239,14 @@ def test_mutations_require_consistent_ids_and_receipts_are_bounded(monkeypatch, 
             first = await a.post(url, json={'model_id': 'A'}, headers=headers)
             assert first.status_code == 201
             assert (await b.post(url, json={'model_id': 'A'}, headers=headers)).json() == first.json()
+            deleted = url + '/' + first.json()['session_id']
+            protected = command()
+            result = await a.delete(deleted, headers=protected)
+            assert result.status_code == 200
+            assert (await b.delete(deleted, headers=protected)).json() == result.json()
             full = await a.post(url, json={'model_id': 'A'}, headers=command())
-            assert full.status_code == 409 and full.json()['error']['code'] == 'request_window_full'
-            assert len((await b.get(url)).json()) == 1
+            assert full.status_code == 409 and full.json()['error'] == {'code': 'request_window_full', 'reason': 'service_count'}
+            assert (await b.get(url)).json() == []
     asyncio.run(scenario())
 
 
@@ -155,9 +277,14 @@ def test_receipt_byte_budget_refuses_new_effects_before_execution(monkeypatch, t
             first = await a.post(url, json={'model_id': 'A'}, headers=headers)
             assert first.status_code == 201
             assert (await b.post(url, json={'model_id': 'A'}, headers=headers)).json() == first.json()
+            deleted = url + '/' + first.json()['session_id']
+            protected = command()
+            result = await a.delete(deleted, headers=protected)
+            assert result.status_code == 200
+            assert (await b.delete(deleted, headers=protected)).json() == result.json()
             full = await a.post(url, json={'model_id': 'A'}, headers=command())
-            assert full.status_code == 409 and full.json()['error']['code'] == 'request_window_full'
-            assert len((await b.get(url)).json()) == 1
+            assert full.status_code == 409 and full.json()['error'] == {'code': 'request_window_full', 'reason': 'service_bytes'}
+            assert (await b.get(url)).json() == []
     asyncio.run(scenario())
 
 

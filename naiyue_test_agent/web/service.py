@@ -305,8 +305,13 @@ class WebService:
             raise WebError('view_too_large')
         return result
 
-    async def start(self, session_id, body):
+    async def start(self, session_id, body, *, command_identity=None, request_state=None):
         value = await self._session_status(session_id)
+        if command_identity is not None:
+            from .message_receipt import find_message_receipt
+            receipt = await find_message_receipt(self, session_id, command_identity, request_state)
+            if receipt is not None:
+                return receipt
         cached=self.delivery.start_receipt(session_id,body)
         if cached is not None:return cached
         if body.material_refs:
@@ -321,9 +326,12 @@ class WebService:
         except Exception as error:
             raise public_error(error) from None
         # RunDelivery handles the duplicate receipt before checking busy.
-        result = await self.delivery.start(session_id, body, [], can_run=value['can_run'], conversation_revision=value['conversation_revision'], execution_root_error=value.get('execution_root_error'), prepared_message=prepared_message)
-        for identity in body.pending_input_ids:
-            self.application.runs.remove_pending(session_id, identity)
+        result = await self.delivery.start(session_id, body, [], can_run=value['can_run'], conversation_revision=value['conversation_revision'], execution_root_error=value.get('execution_root_error'), prepared_message=prepared_message, command_identity=command_identity)
+        if request_state is not None and command_identity is not None:
+            request_state.receipt_policy = 'recoverable'
+        if command_identity is None:
+            for identity in body.pending_input_ids:
+                self.application.runs.remove_pending(session_id, identity)
         return result
 
 
@@ -478,7 +486,7 @@ class WebService:
         # Re-read under the same admission lock as start; duplicate receipts are checked first.
         return await self.delivery.resume(session_id, body, check_current)
 
-    async def stop_approval(self, session_id, body):
+    async def stop_approval(self, session_id, body, *, command_identity=None):
         await self._session_status(session_id)
         async def check_current():
             value = await self._session_status(session_id)
@@ -487,4 +495,4 @@ class WebService:
             if value['manual_review_required'] or batch is None:
                 raise WebError('stale_approval')
             return {'kind': 'paused_root', 'messages': await self.application.history.approval_seed(session_id), 'stop': True, 'conversation_revision': value['conversation_revision']}
-        return await self.delivery.resume(session_id, body, check_current)
+        return await self.delivery.resume(session_id, body, check_current, command_identity=command_identity)

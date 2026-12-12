@@ -20,7 +20,7 @@ function Fixture({ supported = true, busy = false, sending = false, uncertain = 
     inputs.configure({ image_input_limits:{max_images_per_message:2,max_input_bytes:1024,max_total_input_bytes:2048} });
   },[]);
   useEffect(() => {
-    if (uncertain) inputs.freeze({ requestId:'frozen',sessionId:'new',kind:'message',text:'older pending',draftText:'',images:[] });
+    if (uncertain) inputs.freeze({ requestId:'frozen',sessionId:'new',scopeId:'chats',kind:'message',text:'older pending',draftText:'',images:[] });
   },[uncertain]);
   return <Composer text={text} setText={setText} pending={pending} setPending={()=>{}} pendingMode={false} busy={busy}
     stopping={false} sending={sending} blocked={false} send={send} stop={onStop} api={api} session={null}
