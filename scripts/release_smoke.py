@@ -175,19 +175,19 @@ async def cli_scenario(root, model_type):
     from naiyue_test_agent.cli.terminal_client import TerminalClient
     from service_probe import terminal_probe
     model = model_type(replies=[AIMessage(content='installed-cli-answer')])
-    application.load_model_catalog = lambda _: ModelCatalog('offline', {'offline': model})
     output = io.StringIO()
-    async with terminal_probe(root / 'unused.json', lease=False,
-            tools=(), system_prompt='', response_format=None) as client:
-        lines = iter(['installed-cli-question', ':quit'])
-        def terminal():
-            with patch.object(chat_startup, 'TerminalClient', return_value=client), \
-                    patch('builtins.input', side_effect=lambda _: next(lines)), redirect_stdout(output):
-                assert cli.main(['--workspace', str(root / 'workspace'), '--no-session', '--config', 'unused']) == 0
-            with patch.object(projects, 'TerminalClient', side_effect=lambda _: TerminalClient(client.options)), \
-                    redirect_stdout(output):
-                assert command(['projects']) == 0
-        await asyncio.to_thread(terminal)
+    with patch.object(application, 'load_model_catalog', lambda _: ModelCatalog('offline', {'offline': model})):
+        async with terminal_probe(root / 'unused.json', lease=False,
+                tools=(), system_prompt='', response_format=None) as client:
+            lines = iter(['installed-cli-question', ':quit'])
+            def terminal():
+                with patch.object(chat_startup, 'TerminalClient', return_value=client), \
+                        patch('builtins.input', side_effect=lambda _: next(lines)), redirect_stdout(output):
+                    assert cli.main(['--workspace', str(root / 'workspace'), '--no-session', '--config', 'unused']) == 0
+                with patch.object(projects, 'TerminalClient', side_effect=lambda _: TerminalClient(client.options)), \
+                        redirect_stdout(output):
+                    assert command(['projects']) == 0
+            await asyncio.to_thread(terminal)
     assert '当前模型' in output.getvalue() and 'installed-cli-answer' in output.getvalue()
     assert '暂无项目' in output.getvalue()
     assert len(model.seen) == 1
