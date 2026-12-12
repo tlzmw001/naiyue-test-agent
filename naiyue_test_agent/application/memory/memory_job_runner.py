@@ -8,20 +8,19 @@ import json
 import logging
 import time
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import HumanMessage
 from langchain_core.messages.utils import count_tokens_approximately
 
 from naiyue_test_agent.agent_runtime.async_utils import run_blocking, await_settled
-from naiyue_test_agent.agent_runtime.run_control import UserStop, native_async_model
-from naiyue_test_agent.agent_runtime.stream_events import MEMORY_TAG
+from naiyue_test_agent.agent_runtime.run_control import UserStop
 from naiyue_test_agent.contracts.failures import safe_error_type
-from naiyue_test_agent.model_access import MODEL_LIMITS_METADATA_KEY, MODEL_ID_METADATA_KEY
-from naiyue_test_agent.model_access.memory_output import prepare_memory_output
+from naiyue_test_agent.model_access import MODEL_LIMITS_METADATA_KEY
 from .memory_batches import build_batch, model_batch
 from naiyue_test_agent.contracts.memory import MemoryReadError, overview_coverage_notes, safe_memory_reason
 from naiyue_test_agent.diagnostics import safe_log
 from .memory_sources import sensitive
-from .memory_wiki_protocol import validate_overview
+from .memory_agent_loop import encode
+from .memory_extraction_agent import Extraction
 from naiyue_test_agent.application.observability.run_events import RunObservation
 
 
@@ -72,26 +71,19 @@ def _bounded_notes(notes):
         omitted += 1
 
 
-def _messages(system, previous, batch, coverage=None):
+def _messages(previous, batch, coverage=None):
     visible_coverage = {key: coverage[key] for key in ('lower', 'upper', 'skipped', 'has_newer_messages')
-        if key in coverage} if coverage is not None else None
-    payload = dict(previous_overview=previous, previous_coverage=visible_coverage,
-        allowed_scopes=['workspace','personal'],batch=model_batch(batch))
-    return [system, HumanMessage(content=json.dumps(payload, ensure_ascii=False))]
+                        if key in coverage} if coverage is not None else None
+    return [HumanMessage(content=encode(dict(previous_overview=previous, previous_coverage=visible_coverage,
+                         allowed_scopes=['workspace', 'personal'], batch=model_batch(batch))))]
 
 
-async def _prepare(service, job, upper):
-    cap, output = _limits(job.model, service.settings)
-    from .memory_wiki_protocol import WikiExtractionResult,EXTRACT_PROMPT as WIKI_PROMPT
-    schema=WikiExtractionResult
-    prompt=WIKI_PROMPT
-    definition = schema.model_json_schema()
-    definition['properties']['proposals']['maxItems'] = service.settings.max_proposals
-    bound, output_mode, overhead = prepare_memory_output(job.model, definition, output)
-    cap -= overhead
-    system = SystemMessage(content=prompt.format(overview_chars=service.settings.overview_chars,
-        max_proposals=service.settings.max_proposals)
-        +'\nOutput JSON schema:\n'+json.dumps(definition,ensure_ascii=False))
+def _request_tokens(messages):
+    encoded = sum(len(message.content.encode('utf-8')) for message in messages)
+    return max(count_tokens_approximately(messages), (encoded + 2) // 3)
+
+
+async def _prepare(service, job, upper, extraction):
     saved = await run_blocking(service.storage.memory.overview, job.target_session_id)
     previous = saved['overview'] if saved['overview_status'] == 'generated' else None
     coverage = dict(saved['coverage'], skipped=_bounded_notes(saved['coverage']['skipped'])) if previous is not None else None
@@ -101,19 +93,38 @@ async def _prepare(service, job, upper):
         logger.warning('memory_previous_overview_unavailable error_type=%s', safe_error_type(error))
         previous = None
         coverage = None
-    budget = cap - count_tokens_approximately(_messages(system, previous, {}, coverage))
-    if budget <= 0:
-        raise MemoryReadError('memory_batch_budget')
-    batch = await run_blocking(build_batch, service.storage.memory, session_id=job.target_session_id,
-        thread_id=job.thread_id, conversation_revision=job.conversation_revision,
-        start=job.start, upper=upper, token_budget=budget, source_chars=service.settings.read_chunk_chars, max_messages=service.settings.batch_max_messages, max_read_chars=service.settings.batch_read_chars,
-        overlap_chars=service.settings.batch_overlap_chars, context_floor=max(1,job.requested_start or 1))
-    messages = _messages(system, previous, batch, coverage)
-    if coverage is not None and coverage['history_version'] != batch['history_version']:
-        raise MemoryReadError('memory_overview_source_changed')
-    if count_tokens_approximately(messages) > cap:
-        raise MemoryReadError('memory_batch_budget')
-    return batch, messages, bound, coverage, output_mode
+    async def assemble(cap):
+        def fits(batch):
+            return extraction.measure(_messages(previous, batch, coverage))[0] <= cap
+
+        base = extraction.measure(_messages(previous, {}, coverage))[0]
+        if cap <= base:
+            raise MemoryReadError('memory_batch_budget')
+        batch = await run_blocking(build_batch, service.storage.memory, session_id=job.target_session_id,
+            thread_id=job.thread_id, conversation_revision=job.conversation_revision, start=job.start,
+            upper=upper, token_budget=cap-base, source_chars=service.settings.read_chunk_chars,
+            max_messages=service.settings.batch_max_messages, max_read_chars=service.settings.batch_read_chars,
+            overlap_chars=service.settings.batch_overlap_chars, context_floor=max(1, job.requested_start or 1),
+            tool_preview_chars=service.settings.tool_preview_chars, request_fits=fits)
+        if coverage is not None and coverage['history_version'] != batch['history_version']:
+            raise MemoryReadError('memory_overview_source_changed')
+        if not fits(batch):
+            raise MemoryReadError('memory_batch_budget')
+        return batch, _messages(previous, batch, coverage)
+
+    async def shrink(batch, messages):
+        empty = extraction.measure(_messages(previous, {}, coverage))[0]
+        full = extraction.measure(messages)[0]
+        smaller, inputs = await assemble(empty + (full-empty)//2)
+        if (smaller['history_version'] != batch['history_version']
+                or not any(unit['origin'] == 'new' for unit in smaller['units'])
+                or extraction.measure(inputs)[0] >= full
+                or tuple(smaller['next_position']) <= job.start):
+            raise MemoryReadError('memory_batch_budget')
+        return smaller, inputs
+
+    batch, messages = await assemble(extraction.cap)
+    return batch, messages, coverage, shrink
 
 
 async def _commit(job, counter, call, *args, **kwargs):
@@ -129,6 +140,7 @@ async def _commit(job, counter, call, *args, **kwargs):
 
 
 def _failure(job, diagnostic, error, *, stage='job', proposal_index=0):
+
     job.failed += 1
     job.error_type = safe_error_type(error)
     reason = safe_memory_reason(error) if isinstance(error, MemoryReadError) else None
@@ -145,33 +157,30 @@ async def _batch(service, job):
         stage = 'prepare'
         try:
             lower, upper = job.start, job.upper
-            batch, messages, bound, previous_coverage, output_mode = await _prepare(service, job, upper)
+            extraction = Extraction(job, service.settings)
+            batch, messages, previous_coverage, shrink = await _prepare(service, job, upper, extraction)
             _check(job)
             job.batches += 1
-            job.skipped.extend(batch['skipped'])
-            if not any(u['origin']=='new' and u['text'] for u in batch['units']):
+            tools = [unit for unit in batch['units'] if unit['role'] == 'tool' and unit['origin'] == 'new']
+            if tools:
+                safe_log(logger.info,
+                    'memory_tool_projection task_id=%s batch=%s pairs=%s original_chars=%s omitted_chars=%s',
+                    job.task_id, job.batches, len(tools), sum(unit['text_chars'] for unit in tools),
+                    sum(unit.get('omitted_chars', 0) for unit in tools))
+            if not any(u['origin'] == 'new' for u in batch['units']):
+                job.skipped.extend(batch['skipped'])
                 job.start = tuple(batch['next_position'])
                 return
-            config = dict(tags=[MEMORY_TAG], metadata={MODEL_ID_METADATA_KEY: job.model_id,
-                'memory_task_id': job.task_id, 'memory_batch': job.batches,'memory_stage':'extract'})
-            stage = 'model'
-            if native_async_model(job.model):
-                response = await job.control.await_model(lambda: bound.ainvoke(messages, config=config))
-            else:
-                response = await run_blocking(bound.invoke, messages, config=config)
-            _check(job)
-            stage = 'model_output'
-            if output_mode != 'text':
-                response = response['raw']
-            from .memory_wiki_protocol import parse,WikiExtractionResult
-            parsed=parse(response,output_mode,WikiExtractionResult)
-            if (not isinstance(parsed,dict) or set(parsed)!={'overview','proposals'}
-                    or not isinstance(parsed['proposals'],list)):
-                raise MemoryReadError('memory_result_invalid')
-            if len(parsed['proposals']) > service.settings.max_proposals:
-                _failure(job, 'memory_wiki_proposal_limit', MemoryReadError('memory_proposal_limit'), stage=stage)
-                job.skipped.append('memory_proposal_limit')
-                parsed['proposals'] = []
+            stage = 'extract'
+            try:
+                overview, proposals, incomplete = await extraction.extract(batch, messages, shrink)
+            finally:
+                # A rejected retry still defines which slice was attempted.
+                batch = extraction.batch
+                job.skipped.extend(batch['skipped'])
+            if incomplete:
+                _failure(job, 'memory_extraction_incomplete', MemoryReadError('memory_extraction_incomplete'), stage=stage)
+                job.skipped.append('memory_extraction_incomplete')
             next_sequence, next_offset = batch['next_position']
             consumed_upper = next_sequence if next_offset else next_sequence - 1
             coverage_lower = max(1, lower[0])
@@ -204,23 +213,32 @@ async def _batch(service, job):
                 skipped.append(f'partial_source:{next_sequence}:{next_offset}')
             skipped = _bounded_notes(skipped)
             stage = 'overview_save'
+            saved_overview = None
             try:
-                parsed['overview']=validate_overview(parsed['overview'],service.settings)
-                await _commit(job, 'overview_saved', service.storage.memory.save_overview, session_id=job.target_session_id, thread_id=job.thread_id,
-                    conversation_revision=job.conversation_revision, overview=parsed['overview'],
+                if overview is not None:
+                    await _commit(job, 'overview_saved', service.storage.memory.save_overview, session_id=job.target_session_id, thread_id=job.thread_id,
+                    conversation_revision=job.conversation_revision, overview=overview,
                     lower=coverage_lower, upper=consumed_upper, task_id=job.task_id,
                     origin_run_id=job.origin_run_id, batch=job.batches, skipped=skipped,
                     expected_history_version=batch['history_version'])
+                    saved_overview = overview
             except Exception as error:
+                if isinstance(error, MemoryReadError) and error.args[0] in ('memory_overview_source_changed', 'memory_source_changed'):
+                    raise
                 _failure(job, 'memory_overview_save_failed', error, stage=stage)
             stage = 'comparison'
-            from .memory_organization import organize
-            await organize(service,job,batch,parsed['proposals'])
+            from .memory_review_agent import review_groups
+            await review_groups(service, job, proposals, saved_overview)
             job.start = tuple(batch['next_position'])
         except (Exception, asyncio.CancelledError) as error:
             if isinstance(error,(UserStop,asyncio.CancelledError)) or time.monotonic()>=job.deadline:
                 raise
             if 'batch' not in locals():raise
+            if stage == 'extract':
+                from naiyue_test_agent.model_access.errors import input_context_overflow_reason
+
+                if input_context_overflow_reason(error):
+                    error = MemoryReadError('memory_batch_gateway_overflow')
             _failure(job,'memory_batch_failed',error,stage=stage)
             job.skipped.append(f'failed_batch:{lower[0]}:{lower[1]}:{batch["next_position"][0]}:{batch["next_position"][1]}')
             job.start=tuple(batch['next_position'])
@@ -253,7 +271,7 @@ async def drive(service, job):
                             job.batches=1
                             job.status='running'
                             job.started_at=job.started_at or datetime.now(timezone.utc).isoformat()
-                            await organize(service,job,None,[])
+                            await organize(service, job)
                         break
                     if job.start[0] > job.upper:
                         if job.pending_runs:

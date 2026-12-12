@@ -40,11 +40,11 @@ def test_bad_group_id_preserves_independent_valid_group(archive, tmp_path, bad_i
     from test_memory_proposal_comparison import _wiki_worker_case, _wiki_extract, _two_wiki_proposals, _second_topic_add
 
     async def run():
-        invalid = dict(result=dict(step='finish', decisions=[dict(relation='unsupported',
-            proposal_ids=[bad_id])]))
+        from memory_wiki_helpers import review_plan
+        invalid = review_plan(dict(action='UPDATE', p=bad_id, old='O99', body='环境'))
         replies = [_wiki_extract(proposals=_two_wiki_proposals()),
-            AIMessage(content=json.dumps(invalid)), AIMessage(content=json.dumps(invalid)), *_second_topic_add()]
-        service, job, _ = _wiki_worker_case(archive, tmp_path, replies)
+            invalid, invalid, *_second_topic_add()]
+        service, job, _ = _wiki_worker_case(archive, tmp_path, replies, max_model_calls=2)
         try:
             await drive(service, job)
             assert job.saved == 1 and job.failed == 1 and job.result_status == 'partial'
@@ -79,19 +79,20 @@ def test_version_changed_proposal_invalidates_shared_group(memory):
 
 def test_budget_skip_reports_partial_without_finishing_organization(archive, tmp_path, monkeypatch):
     from test_memory_proposal_comparison import _wiki_worker_case, _wiki_extract
-    from test_memory_wiki_worker import read
-    from naiyue_test_agent.application.memory.memory_organization_reads import Ledger
+    from memory_wiki_helpers import review_read
+    from naiyue_test_agent.application.memory.memory_review_agent import Review
 
     async def run():
         service, job, events = _wiki_worker_case(archive, tmp_path, [_wiki_extract(),
-            read(dict(action='list_pages'))])
+            review_read(action='list_pages')])
         service.settings = service.memory.settings = service.settings.model_copy(update={'comparison_material_bytes': 4096})
-        original = Ledger.read
+        original = Review.fetch
 
         def over_budget(*args, **kwargs):
-            return dict(original(*args, **kwargs), content='x'*5000)
+            result, *rest = original(*args, **kwargs)
+            return dict(result, padding='x'*5000), *rest
 
-        monkeypatch.setattr(Ledger, 'read', over_budget)
+        monkeypatch.setattr(Review, 'fetch', over_budget)
         try:
             await drive(service, job)
             assert job.result_status == 'partial' and job.failed == 1
@@ -127,35 +128,43 @@ def test_tool_evidence_update_preserves_deadline_in_real_store(memory, mode):
 
 def test_extraction_request_includes_exact_wiki_schema(archive, tmp_path):
     from naiyue_test_agent.application.memory.memory_job_runner import _prepare
-    from naiyue_test_agent.application.memory.memory_wiki_protocol import WikiExtractionResult
+    from naiyue_test_agent.application.memory.memory_extraction_agent import Extraction, Proposal
+    from test_memory_jobs import MemoryToolModel
 
     async def run():
         save(archive, [HumanMessage(id='u', content='以后使用.venv', additional_kwargs={'naiyue_human_input': True})])
-        service, job, _ = fixture(archive, tmp_path, StreamingToolModel(replies=[]))
+        service, job, _ = fixture(archive, tmp_path, MemoryToolModel(replies=[]))
         try:
-            _, messages, _, _, _ = await _prepare(service, job, 1)
-            schema = json.loads(messages[0].content.split('Output JSON schema:\n', 1)[1])
-            assert schema == WikiExtractionResult.model_json_schema()
-            fields = schema['$defs']['Extraction']['properties']
-            assert fields['scope_evidence_ids']['items']['type'] == 'string'
-            assert 'kind' not in fields and 'identity_terms' not in fields
+            extraction = Extraction(job, service.settings)
+            batch, messages, _, _ = await _prepare(service, job, 1, extraction)
+            assert 'E1' in batch['evidence_map'] and '以后使用.venv' in messages[0].content
+            [schema] = extraction.tool_specs
+            assert schema['function']['name'] == 'submit_extraction'
+            params = schema['function']['parameters']
+            assert set(params['required']) == {'overview', 'proposals'}
+            fields = params['properties']['proposals']['items']['properties']
+            assert set(fields) == set(Proposal.model_fields)
+            assert fields['evidence_ids']['items']['type'] == 'string'
         finally:
             service.memory.close()
     asyncio.run(run())
 
 
 def test_extraction_schema_cost_is_counted_before_reading_archive(archive, tmp_path, monkeypatch):
-    from langchain_core.messages import SystemMessage
-    from langchain_core.messages.utils import count_tokens_approximately
     from naiyue_test_agent.application.memory import memory_job_runner as runner
-    from naiyue_test_agent.application.memory.memory_wiki_protocol import EXTRACT_PROMPT
+    from naiyue_test_agent.application.memory.memory_extraction_agent import Extraction
+    from test_memory_jobs import MemoryToolModel
     from naiyue_test_agent.contracts.memory import MemoryReadError
 
     async def run():
         save(archive, [HumanMessage(id='u', content='以后使用.venv', additional_kwargs={'naiyue_human_input': True})])
-        without_schema = SystemMessage(content=EXTRACT_PROMPT.format(overview_chars=1200, max_proposals=8))
-        cap = count_tokens_approximately(runner._messages(without_schema, None, {}, None)) + 128
-        service, job, _ = fixture(archive, tmp_path, StreamingToolModel(replies=[]), max_input_tokens=cap)
+        service, job, _ = fixture(archive, tmp_path, MemoryToolModel(replies=[]))
+        uncapped = Extraction(job, service.settings)
+        without_schema = uncapped.measure(runner._messages(None, {}), tools=[])[0]
+        with_schema = uncapped.measure(runner._messages(None, {}))[0]
+        assert without_schema < with_schema
+        service.settings = service.settings.model_copy(update={'max_input_tokens':max(512, with_schema-1)})
+        extraction = Extraction(job, service.settings)
         calls = []
 
         def observed(*args, **kwargs):
@@ -165,7 +174,7 @@ def test_extraction_schema_cost_is_counted_before_reading_archive(archive, tmp_p
         monkeypatch.setattr(runner, 'build_batch', observed)
         try:
             with pytest.raises(MemoryReadError, match='memory_batch_budget'):
-                await runner._prepare(service, job, 1)
+                await runner._prepare(service, job, 1, extraction)
             assert not calls and not job.model.seen
         finally:
             service.memory.close()

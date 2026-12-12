@@ -148,17 +148,18 @@ def test_probe_reaches_production_worker_with_an_offline_model():
     from naiyue_test_agent.memory_settings import MemorySettings
     from naiyue_test_agent.model_access import ModelCatalog
     from naiyue_test_agent.agent_runtime.model_usage_observation import install_model_usage_callback
-    from test_async_application import StreamingToolModel
-    from test_memory_jobs import response
+    from test_memory_jobs import MemoryToolModel, extraction_response
     settings=MemorySettings(auto_enabled=False)
     observer=probe_callback(RequestBudget(24),settings)
-    model=StreamingToolModel(replies=[response()],callbacks=[observer],metadata={'naiyue_model_id':'A'})
+    reply = extraction_response()
+    model = MemoryToolModel(replies=[reply], callbacks=[observer], metadata={'naiyue_model_id': 'A'})
     catalog=ModelCatalog('A',{'A':model});install_model_usage_callback(catalog)
     result=asyncio.run(run_case(load_cases()[0][0],1,catalog,'A',observer,settings))
     assert result['task']['result_status']=='completed' and result['invocation_pairing']
     assert result['overview']['overview_status']=='generated'
     assert observer.budget.snapshot()['used']==1 and len(model.seen)==1
     assert result['events'][0]['data']['mode']=='memory'
+    assert result['model_outputs'] == [dict(stage='extract', tool_calls=reply.tool_calls)]
     assert len(result['model_inputs'])==1
     assert [message['type'] for message in result['model_inputs'][0]]==['system','human']
     sent=json.loads(result['model_inputs'][0][1]['data']['content'])

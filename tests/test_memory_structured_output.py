@@ -9,6 +9,7 @@ import httpx2
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
+from naiyue_test_agent.model_access import MODEL_LIMITS_METADATA_KEY
 from http_observation_helpers import sdk_catalog, sdk_response
 from naiyue_test_agent.application.memory.memory_wiki_protocol import parse,WikiExtractionResult
 
@@ -46,23 +47,25 @@ def test_function_protocol_does_not_repair_or_execute_untrusted_calls(mutation):
         parse_extraction(response, settings(), output_mode='function_calling')
 
 
-def wire_response(request, kind, mode, value, name='WikiExtractionResult'):
+def wire_response(request, kind, mode, value, name='WikiExtractionResult', call_id='return-1'):
     response = sdk_response(request, kind)
     body = response.json()
     text = json.dumps(value, ensure_ascii=False)
     if kind == 'openai':
         message = dict(role='assistant', content=text)
         if mode == 'function_calling':
-            message.update(content=None, tool_calls=[dict(id='return-1', type='function',
+            message.update(content=None, tool_calls=[dict(id=call_id, type='function',
                 function=dict(name=name, arguments=text))])
         body['choices'][0].update(message=message, finish_reason='tool_calls' if mode == 'function_calling' else 'stop')
     elif kind == 'responses':
-        body['output'] = ([dict(type='function_call', id='fc_return', call_id='return-1', name=name,
+        body["id"] = f"resp_{call_id}"
+
+        body['output'] = ([dict(type='function_call', id=f'fc_{call_id}', call_id=call_id, name=name,
             arguments=text, status='completed')] if mode == 'function_calling' else
             [dict(type='message', id='msg_return', role='assistant', status='completed',
                 content=[dict(type='output_text', text=text, annotations=[])])])
     elif kind == 'anthropic':
-        body['content'] = ([dict(type='tool_use', id='return-1', name=name, input=value)]
+        body['content'] = ([dict(type='tool_use', id=call_id, name=name, input=value)]
             if mode == 'function_calling' else [dict(type='text', text=text)])
         body['stop_reason'] = 'tool_use' if mode == 'function_calling' else 'end_turn'
     else:
@@ -74,39 +77,49 @@ def wire_response(request, kind, mode, value, name='WikiExtractionResult'):
 
 @pytest.mark.parametrize('kind', ['openai', 'responses', 'anthropic', 'ollama'])
 @pytest.mark.parametrize('mode', ['json_schema', 'function_calling'])
-def test_real_adapter_worker_keeps_partial_success_usage_and_one_request_per_step(archive, tmp_path, kind, mode):
+def test_real_adapter_worker_keeps_tool_feedback_usage_and_one_request_per_step(archive, tmp_path, kind, mode):
     from naiyue_test_agent.application.memory.memory_job_runner import drive
+    from test_memory_background_agents import OVERVIEW, PROPOSAL
+
     async def scenario():
         archive.memory.prepare_wiki(now=time.time())
-        save(archive, [HumanMessage(id='human', content='使用.venv', additional_kwargs={'naiyue_human_input': True})],occurred_at=time.time()-1)
+        save(archive, [HumanMessage(id='human', content='以后回归使用 .venv',
+              additional_kwargs={'naiyue_human_input': True})], occurred_at=time.time()-1)
         sent = []
+        replies = [
+            ('submit_extraction', dict(overview=OVERVIEW, proposals=[dict(PROPOSAL,evidence_ids=['E99'])])),
+            ('submit_extraction', dict(overview=OVERVIEW, proposals=[PROPOSAL])),
+            ('memory', dict(action='list_pages')),
+            ('submit_changes', dict(changes=[dict(action='ADD',p='P1',page={'new_title':'回归'})])),
+        ]
+
         def serve(request):
+            name, value = replies[len(sent)]
             sent.append(json.loads(request.content))
-            from memory_wiki_helpers import proposed,scripted_replies
-            replies=scripted_replies([AIMessage(content=json.dumps(result(proposals=[proposed(),{'invalid':True}])) )])
-            value=json.loads(replies[len(sent)-1].content)
-            return wire_response(request,kind,mode,value,name='WikiExtractionResult' if len(sent)==1 else 'OrganizationResult')
+            return wire_response(request, kind, 'function_calling', value, name, f'call-{len(sent)}')
+
         async with sdk_catalog(kind, serve=serve) as catalog:
             model = catalog.get('A')
+            model.metadata = {**(model.metadata or {}), MODEL_LIMITS_METADATA_KEY: {
+                'context_window_tokens': 128000, 'max_output_tokens': 16384}}
             model.profile = {**(model.profile or {}), 'memory_output': mode}
-            service, job, events = fixture(archive, tmp_path, model)
+            service, job, events = fixture(archive, tmp_path, model, max_output_tokens=2048)
             try:
                 await drive(service, job)
-                assert job.result_status == 'partial' and job.failed == job.saved == job.overview_saved == 1
-                assert len(sent) == 3
+                assert (job.result_status, job.failed, job.saved, job.overview_saved) == ('completed', 0, 1, 1)
+                assert len(sent) == 4
                 starts = [e for e in events if e.event_type == 'model_call_started']
                 ends = [e for e in events if e.event_type == 'model_call_finished']
-                assert len(starts) == len(ends) == 3 and all(a.data.invocation_id==b.data.invocation_id for a,b in zip(starts,ends))
+                assert len(starts) == len(ends) == 4
+                assert all(a.data.invocation_id==b.data.invocation_id for a,b in zip(starts,ends))
                 assert starts[0].data.purpose == 'memory'
-                body = sent[0]
-                if mode == 'function_calling':
-                    assert len(body['tools']) == 1
-                elif kind in ('openai', 'responses'):
-                    assert body.get('response_format', body.get('text', {}).get('format', {}))['type'] == 'json_schema'
-                elif kind == 'anthropic':assert body['output_config']['format']['type'] == 'json_schema'
-                else:assert body['format']['type'] == 'object'
-                if kind == 'ollama':assert body['options']['num_predict'] == service.settings.max_output_tokens
-                else:assert body.get('max_completion_tokens', body.get('max_output_tokens', body.get('max_tokens'))) == service.settings.max_output_tokens
+                assert [len(body['tools']) for body in sent] == [1,1,2,2]
+                assert 'memory_extraction_invalid' in json.dumps(sent[1])
+                for body in sent:
+                    if kind == 'ollama':
+                        assert body['options']['num_predict'] == 2048
+                    else:
+                        assert body.get('max_completion_tokens', body.get('max_output_tokens', body.get('max_tokens'))) == 2048
             finally:
                 service.memory.close()
     asyncio.run(scenario())
@@ -119,8 +132,11 @@ def test_schema_budget_fails_before_request_and_does_not_switch_protocol(archive
         save(archive, [HumanMessage(id='human', content='使用.venv')])
         calls = []
         async with sdk_catalog(serve=lambda request: calls.append(request)) as catalog:
-            model = catalog.get('A'); model.profile = {'memory_output': 'json_schema'}
-            service, job, _ = fixture(archive, tmp_path, model, max_input_tokens=1100)
+            model = catalog.get('A')
+            model.metadata = {**(model.metadata or {}), MODEL_LIMITS_METADATA_KEY: {
+                'context_window_tokens': 128000, 'max_output_tokens': 16384}}
+            model.profile = {'memory_output': 'json_schema'}
+            service, job, _ = fixture(archive, tmp_path, model, max_input_tokens=512)
             try:
                 await drive(service, job)
                 assert job.result_status == 'failed' and job.overview_saved == job.saved == 0

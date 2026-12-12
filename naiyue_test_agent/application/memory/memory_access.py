@@ -108,9 +108,9 @@ class MemoryAccess:
             raise MemoryReadError(code) from error
 
     def query_wiki(self, source_session_id, project_id, request, *, now=None, allows_read=None):
-        from naiyue_test_agent.tools.memory_wiki_actions import compile_wiki_request
+        from naiyue_test_agent.tools.memory_wiki_actions import compile_resolved_wiki_request
         from .memory_wiki_reads import query
-        request=compile_wiki_request({'request':request})
+        request=compile_resolved_wiki_request({'request':request})
         try:
             with self._lock:
                 namespace=self._binding(source_session_id,project_id,request['scope'],request['action'])

@@ -20,7 +20,12 @@ def backup_format(path, *, version):
                 source.backup(destination)
                 if destination.execute('PRAGMA integrity_check').fetchone()[0]!='ok':
                     raise ValueError('memory_backup_invalid')
-                memory_schema.check(destination,version=version)
+                if version == 5:
+                    from .memory_wiki_schema import check
+                    destination.row_factory = sqlite3.Row
+                    check(destination, format_version=5)
+                else:
+                    memory_schema.check(destination, version=version)
                 from naiyue_test_agent.storage.personal_database import APPLICATION_ID
                 if destination.execute('PRAGMA user_version').fetchone()[0]!=version or destination.execute('PRAGMA application_id').fetchone()[0]!=APPLICATION_ID:
                     raise ValueError('memory_backup_invalid')

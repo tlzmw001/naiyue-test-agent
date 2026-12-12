@@ -1,11 +1,13 @@
 """Saved source reads bound to an already-owned transaction."""
 
+from naiyue_test_agent.contracts.memory import SECRET
 from naiyue_test_agent.storage.conversation_sql import history_projection
 
 
 class ArchiveReader:
-    def __init__(self, connection):
+    def __init__(self, connection, sensitive_pattern=None):
         self._connection = connection
+        self._sensitive_pattern = sensitive_pattern
 
     def parent(self, session_id):
         row = self._connection.execute('SELECT thread_id,conversation_revision,project_id FROM naiyue_sessions WHERE session_id=?',
@@ -43,6 +45,9 @@ class ArchiveReader:
 
     def metadata_page(self, session_id, thread_id, *, start, upper, limit):
         # Scan whole visible messages for secrets before returning any sliced text.
+        pattern = self._sensitive_pattern or SECRET
+        self._connection.create_function('naiyue_memory_sensitive', 1,
+            lambda value: bool(value and pattern.search(value)), deterministic=True)
         sql = f"""SELECT {history_projection.FIELDS},m.occurred_at,
             COALESCE(json_extract(m.body_json,'$.data.additional_kwargs.naiyue_human_input'),0) AS user_origin,
             json_extract(m.body_json,'$.data.additional_kwargs.naiyue_input_kind') AS input_kind,

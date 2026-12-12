@@ -22,8 +22,8 @@ def upgrade(c,*,scope,workspace_id,now):
     c.execute('INSERT INTO naiyue_memory_suppression SELECT source_hash,forgotten_at FROM legacy143bm_suppression')
     if scope=='workspace':
         _baseline(c,workspace_id)
-        c.execute('UPDATE naiyue_store_info SET version=26')
-    else:c.execute('PRAGMA user_version=5')
+        c.execute('UPDATE naiyue_store_info SET version=27')
+    else:c.execute('PRAGMA user_version=6')
     memory_wiki_schema.check(c)
 
 

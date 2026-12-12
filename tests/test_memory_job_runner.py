@@ -21,7 +21,8 @@ from naiyue_test_agent.application.memory.memory_access import MemoryAccess
 from naiyue_test_agent.storage.memory_sql import memory_overview_store as store
 from naiyue_test_agent.memory_settings import MemorySettings
 from naiyue_test_agent.model_access import ModelCatalog, MODEL_LIMITS_METADATA_KEY
-from test_async_application import StreamingToolModel
+from test_async_application import StreamingToolModel, call
+from test_memory_jobs import MemoryToolModel, extraction_response
 from test_memory_batches import archive, save, result
 from test_memory_lifecycle import proposal
 
@@ -66,7 +67,11 @@ def test_normal_worker_saves_overview_and_memory_with_independent_event_identity
     async def scenario():
         archive.memory.prepare_wiki(now=time.time())
         save(archive, [HumanMessage(id='human', content='以后使用.venv', additional_kwargs={'naiyue_human_input': True})],occurred_at=time.time()-1)
-        model = StreamingToolModel(replies=staged_replies([response([proposed()])]))
+        from test_memory_background_agents import PROPOSAL
+        model = MemoryToolModel(replies=[
+            extraction_response(overview=result()['overview'], proposals=[PROPOSAL]),
+            call('memory', {'action':'list_pages'}, 'list'),
+            call('submit_changes', {'changes':[dict(action='ADD', p='P1',page={'new_title':'测试'})]}, 'write')])
         service, job, events = fixture(archive, tmp_path, model)
         try:
             await drive(service, job)
@@ -90,8 +95,12 @@ def test_invalid_proposal_and_permission_failure_preserve_independent_success(ar
     from naiyue_test_agent.application.memory.memory_job_runner import drive
     async def scenario():
         save(archive, [HumanMessage(id='human', content='以后使用.venv', additional_kwargs={'naiyue_human_input': True})])
-        model = StreamingToolModel(replies=staged_replies([response([{'unexpected': 'SYNTHETIC_PRIVATE'}, proposed()])]))
-        service, job, events = fixture(archive, tmp_path, model)
+        from test_memory_background_agents import PROPOSAL
+        model = MemoryToolModel(replies=[
+            extraction_response(proposals=[{'unexpected': 'SYNTHETIC_PRIVATE'}, PROPOSAL]),
+            call('memory', {'action':'list_pages'}, 'list')])
+        model.replies.insert(1, extraction_response(proposals=[{'unexpected':'SYNTHETIC_PRIVATE'}, PROPOSAL]))
+        service, job, events = fixture(archive, tmp_path, model, max_model_calls=2)
         service.allowed = lambda request: request['scope'] != 'workspace'
         try:
             await drive(service, job)
@@ -101,7 +110,7 @@ def test_invalid_proposal_and_permission_failure_preserve_independent_success(ar
             assert finished.data.failure.category == 'memory_error'
             assert finished.data.failure.reason == 'memory_task_incomplete'
             assert finished.data.failure.error_type == 'MemoryReadError'
-            assert 'SYNTHETIC_PRIVATE' not in caplog.text and 'memory_wiki_proposal_failed' in caplog.text
+            assert 'SYNTHETIC_PRIVATE' not in caplog.text and 'memory_extraction_incomplete' in caplog.text
             assert 'reason=memory_permission_denied' in caplog.text
         finally:
             service.memory.close()
@@ -112,7 +121,8 @@ def test_json_failure_has_no_false_save_and_no_model_repair_loop(archive, tmp_pa
     from naiyue_test_agent.application.memory.memory_job_runner import drive
     async def scenario():
         save(archive, [HumanMessage(id='human', content='visible')])
-        model = StreamingToolModel(replies=staged_replies([AIMessage(content='{SYNTHETIC_PRIVATE')]))
+        model = MemoryToolModel(replies=[AIMessage(content='{SYNTHETIC_PRIVATE',
+                                                        response_metadata={'finish_reason':'length'})])
         service, job, events = fixture(archive, tmp_path, model)
         try:
             await drive(service, job)
@@ -175,7 +185,7 @@ def test_native_model_stop_and_expired_deadline_do_not_save(archive, tmp_path):
     from naiyue_test_agent.application.memory.memory_job_runner import drive
     async def scenario():
         save(archive, [HumanMessage(id='human', content='visible')])
-        model = StreamingToolModel(replies=staged_replies([response()]), entered=asyncio.Event(), release=asyncio.Event())
+        model = MemoryToolModel(replies=[extraction_response()], entered=asyncio.Event(), release=asyncio.Event())
         service, job, events = fixture(archive, tmp_path, model)
         worker = asyncio.create_task(drive(service, job))
         try:
@@ -183,7 +193,7 @@ def test_native_model_stop_and_expired_deadline_do_not_save(archive, tmp_path):
             job.control.request(); job.changed.set()
             await asyncio.wait_for(worker, 5)
             assert job.result_status == 'stopped' and job.overview_saved == 0 and not service._slots.locked()
-            service2, job2, events2 = fixture(archive, tmp_path, StreamingToolModel(replies=staged_replies([])))
+            service2, job2, events2 = fixture(archive, tmp_path, MemoryToolModel(replies=staged_replies([])))
             try:
                 job2.deadline = time.monotonic() - 1
                 await drive(service2, job2)
@@ -201,7 +211,7 @@ def test_merging_root_wait_does_not_hold_slot_and_processes_new_saved_upper(arch
     from naiyue_test_agent.application.memory.memory_job_runner import drive
     async def scenario():
         save(archive, [HumanMessage(id='one', content='first source')])
-        model = StreamingToolModel(replies=staged_replies([response(), response()]))
+        model = MemoryToolModel(replies=[extraction_response(), extraction_response()])
         service, job, events = fixture(archive, tmp_path, model)
         job.pending_runs.add(('session', 'second-root'))
         worker = asyncio.create_task(drive(service, job))
@@ -221,6 +231,10 @@ def test_merging_root_wait_does_not_hold_slot_and_processes_new_saved_upper(arch
 
 class CapturingModel(StreamingToolModel):
     kwargs_seen: list = Field(default_factory=list)
+
+    def bind_tools(self, tools, **kwargs):
+        return self.bind(**kwargs)
+
     async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs):
         self.kwargs_seen.append(kwargs)
         return await super()._agenerate(messages, stop=stop, run_manager=run_manager, **kwargs)
@@ -230,7 +244,7 @@ def test_long_message_respects_model_window_output_cap_and_batch_limit(archive, 
     from naiyue_test_agent.application.memory.memory_job_runner import drive
     async def scenario():
         save(archive, [HumanMessage(id='long', content='长🧪文本' * 10000)])
-        model = CapturingModel(replies=staged_replies([response(), response(), response()]), metadata={
+        model = CapturingModel(replies=[extraction_response(), extraction_response(), extraction_response()], metadata={
             MODEL_LIMITS_METADATA_KEY: {'context_window_tokens': 2300, 'max_output_tokens': 300}})
         service, job, events = fixture(archive, tmp_path, model, max_input_tokens=3000, max_output_tokens=1000)
         try:
@@ -252,18 +266,21 @@ class ThreadModel(BaseChatModel):
     @property
     def _llm_type(self):
         return 'threaded-memory-test'
+    def bind_tools(self, tools, **kwargs):
+        return self.bind(**kwargs)
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         self.entered.set()
         if not self.release.wait(5):
             raise RuntimeError('Test thread was not released')
-        return ChatResult(generations=[ChatGeneration(message=response())])
+        return ChatResult(generations=[ChatGeneration(message=extraction_response())])
 
 
 def test_sync_model_stop_waits_for_thread_before_terminal_cleanup(archive, tmp_path):
     from naiyue_test_agent.application.memory.memory_job_runner import drive
     async def scenario():
         save(archive, [HumanMessage(id='human', content='visible')])
-        model = ThreadModel(entered=threading.Event(), release=threading.Event())
+        model = ThreadModel(entered=threading.Event(), release=threading.Event(), metadata={
+            MODEL_LIMITS_METADATA_KEY: {'context_window_tokens': 32000, 'max_output_tokens': 4096}})
         service, job, events = fixture(archive, tmp_path, model)
         worker = asyncio.create_task(drive(service, job))
         try:
@@ -315,7 +332,7 @@ def test_stop_during_necessary_commit_drains_and_counts_the_real_save(archive, t
                 raise RuntimeError('Test commit was not released')
             return original(*args, **kwargs)
         monkeypatch.setattr(archive.memory, 'save_overview', gated)
-        service, job, events = fixture(archive, tmp_path, StreamingToolModel(replies=staged_replies([response()])))
+        service, job, events = fixture(archive, tmp_path, MemoryToolModel(replies=[extraction_response(overview=result()['overview'])]))
         worker = asyncio.create_task(memory_job_runner.drive(service, job))
         try:
             assert await asyncio.to_thread(entered.wait, 5)
@@ -338,7 +355,8 @@ def test_source_rewritten_during_model_call_cannot_save_stale_overview_or_memory
     from naiyue_test_agent.application.memory.memory_job_runner import drive
     async def scenario():
         save(archive, [HumanMessage(id='human', content='使用.venv', additional_kwargs={'naiyue_human_input': True})])
-        model = StreamingToolModel(replies=staged_replies([response([proposed()])]), entered=asyncio.Event(), release=asyncio.Event())
+        from test_memory_background_agents import PROPOSAL
+        model = MemoryToolModel(replies=[extraction_response(proposals=[PROPOSAL])], entered=asyncio.Event(), release=asyncio.Event())
         service, job, events = fixture(archive, tmp_path, model)
         worker = asyncio.create_task(drive(service, job))
         try:
@@ -346,7 +364,7 @@ def test_source_rewritten_during_model_call_cannot_save_stale_overview_or_memory
             save(archive, [HumanMessage(id='human', content='更正了原始来源')])
             model.release.set()
             await asyncio.wait_for(worker, 5)
-            assert job.overview_saved == job.saved == 0 and job.failed == 2 and job.result_status == 'failed'
+            assert job.overview_saved == job.saved == 0 and job.failed == 1 and job.result_status == 'failed'
             assert archive.memory.overview('session')['overview'] is None
         finally:
             model.release.set()
@@ -355,14 +373,14 @@ def test_source_rewritten_during_model_call_cannot_save_stale_overview_or_memory
     asyncio.run(scenario())
 
 
-def test_active_and_candidate_records_enter_only_wiki_organization(archive,tmp_path):
+def test_active_records_enter_review_and_candidates_stay_stored(archive,tmp_path):
     from naiyue_test_agent.application.memory.memory_job_runner import drive
     from test_memory_wiki_mutations import args
-    from test_memory_wiki_worker import read,finish
+    from test_memory_background_agents import PROPOSAL
     async def scenario():
         archive.memory.prepare_wiki(now=time.time())
         save(archive,[HumanMessage(id='human',content='使用.venv',additional_kwargs={'naiyue_human_input':True})],occurred_at=time.time()-1)
-        model=StreamingToolModel(replies=[])
+        model=MemoryToolModel(replies=[])
         service,job,_=fixture(archive,tmp_path,model,preview_chars=10)
         ref=dict(session_id='session',thread_id='root-thread',message_id='human',revision=1,conversation_revision=0,quote='使用.venv',offset=0)
         page=None
@@ -372,18 +390,19 @@ def test_active_and_candidate_records_enter_only_wiki_organization(archive,tmp_p
                 body='使用.venv '+'existing detail '*40,gaps=['等待确认测试环境'] if intent=='candidate' else [])
             if page:request['destination']=dict(page_id=page,expected_page_version=1)
             saved=service.memory.query_wiki('session',job.project_id,request)['item'];page=saved['page_id']
-        model.replies=[response([proposed()]),read(dict(action='list_pages')),
-            read(dict(action='read_page',page_id=page)),finish(decisions=[dict(relation='unsupported',proposal_ids=['P1'])])]
+        model.replies = [extraction_response(proposals=[PROPOSAL]),
+                         call('memory', {'action':'list_pages'}, 'list'),
+                         call('memory', dict(action='read_page',page_id=page), 'page'),
+                         call('submit_changes', {'changes':[]}, 'submit')]
         try:
             await drive(service,job)
             assert job.result_status=='completed' and len(model.seen)==4
             assert 'existing detail' not in str(model.seen[0])
-            material=json.loads(model.seen[-1][-1].content)
-            entries=json.loads(material['read_results'][0]['content'][8:-4])['entries']
-            assert {r['status'] for r in entries}=={'active','candidate'}
-            candidate=next(r for r in entries if r['status']=='candidate')
-            assert len(candidate['body'])>service.settings.preview_chars
-            assert candidate['gaps']==['等待确认测试环境'] and candidate['reason']=='用户明确约定'
+            entries = json.loads(model.seen[-1][-1].content)['entries']
+            [active] = entries
+            assert len(active['body']) > service.settings.preview_chars
+            assert sorted(r[0] for r in archive.database.connection.execute(
+                'SELECT status FROM naiyue_memories')) == ['active','candidate']
         finally:service.memory.close()
     asyncio.run(scenario())
 
@@ -400,9 +419,9 @@ def test_candidate_changed_after_complete_page_is_rejected_at_commit(archive,tmp
         ref=dict(session_id='session',thread_id='root-thread',message_id='human',revision=1,conversation_revision=0,quote='使用.venv',offset=0)
         request=args(sources=[ref]);request['proposal'].update(intent='candidate',gaps=['等待确认'])
         saved=service.memory.query_wiki('session',job.project_id,request)['item']
-        model.replies=[response([proposed()]),read(dict(action='list_pages')),
-            read(dict(action='read_page',page_id=saved['page_id'])),finish(decisions=[dict(relation='unsupported',proposal_ids=['P1']),
-                dict(relation='move',old_refs=['O1'],target_old_ref='O1',destination='N1')],
+        job.wiki_request = dict(action='organize', scope='workspace', page_ids=[saved['page_id']])
+        model.replies=[read(dict(action='list_pages',topic='working_agreements')),
+            read(dict(action='read_page',page_id=saved['page_id'])),finish(decisions=[dict(relation='move',old_refs=['O1'],target_old_ref='O1',destination='N1')],
                 page_changes=[dict(ref='N1',topic='working_agreements',title='新组',description='')])]
         original=Ledger.read;reads=[]
         def changed(ledger,*values):
@@ -415,8 +434,8 @@ def test_candidate_changed_after_complete_page_is_rejected_at_commit(archive,tmp
         monkeypatch.setattr(Ledger,'read',changed)
         try:
             await drive(service,job)
-            assert job.result_status=='partial' and job.overview_saved==1 and job.saved==0
-            assert reads[0]['version']==1 and len(model.seen)==4
+            assert job.result_status=='failed' and job.overview_saved==0 and job.saved==0
+            assert reads[0]['version']==1 and len(model.seen)==3
             assert 'memory_conflict' in caplog.text
             row=archive.database.connection.execute('SELECT page_id,version FROM naiyue_memories').fetchone()
             assert row['page_id']==saved['page_id'] and row['version']==2
@@ -430,7 +449,7 @@ def test_zero_proposals_do_not_spend_lookup_or_rebuild_input_budget(archive, tmp
     from naiyue_test_agent.contracts.memory import MemoryReadError
     async def scenario():
         save(archive, [HumanMessage(id='human', content='visible')])
-        service, job, events = fixture(archive, tmp_path, StreamingToolModel(replies=staged_replies([response()])))
+        service, job, events = fixture(archive, tmp_path, MemoryToolModel(replies=[extraction_response()]))
         original, calls = memory_job_runner.build_batch, []
         def constrained(*args, **kwargs):
             calls.append(kwargs['token_budget'])

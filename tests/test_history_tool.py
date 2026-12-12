@@ -205,7 +205,8 @@ def test_history_and_memory_can_correct_arguments_in_same_turn(monkeypatch, tmp_
         async with build(monkeypatch, tmp_path/'sessions.sqlite', model,
                          [create_history_tool(), create_memory_tool()]) as app:
             sid = await app.host.sessions.create_workspace('A', tmp_path)
-            request = args(sources=[dict(current_user=True, quote=text)], scope_source_indexes=[0])
+            from test_memory_wiki_tools import reference_request
+            request = reference_request(args())
             missing_destination = {key: value for key, value in request.items() if key != 'destination'}
             model.replies.extend([
                 call('history', {'action':'search', 'query':'环境'}, 'h1'),
@@ -223,7 +224,8 @@ def test_history_and_memory_can_correct_arguments_in_same_turn(monkeypatch, tmp_
             item = json.loads(messages[-1].content)['item']
             repo = app.host.memory._access.storage.memory
             proof, = repo.wiki_sources([(item['memory_id'], item['version'])])
-            assert proof['quote'] == text and not proof['supports_scope']
+            assert proof['quote'] is None and proof['evidence_format'] == 2
+            assert json.loads(proof['visible_ranges_json']) == [[0, len(text)]] and not proof['supports_scope']
     asyncio.run(scenario())
 
 
@@ -231,8 +233,8 @@ def test_history_and_memory_can_correct_arguments_in_same_turn(monkeypatch, tmp_
     ('history', {'action':'read','session_id':'s','sequence':1}, 'conversation_revision'),
     ('history', {'action':'read','session_id':'s','overview_only':True,'agent_id':'a'*64}, 'overview_only'),
     ('history', {'action':'list_sessions','query':'PRIVATE_VALUE'}, 'list_sessions'),
-    ('memory', {'request':{'action':'update','scope':'workspace','memory_id':'a'*32,
-        'change':{'mode':'supplement'},'sources':[{'current_user':True,'quote':'PRIVATE_VALUE'}]}}, 'expected_version'),
+    ('memory', {'request':{'action':'update','scope':'workspace','target':{'memory_id':'a'*32},
+        'change':{'mode':'supplement'},'source_refs':['current_user']}}, 'expected_version'),
     ('memory', {'request':{'action':'organize','scope':'workspace','page_ids':['a'*32,'a'*32]}}, 'page_ids'),
     ('memory', {'request':{'action':'refresh_overview','start_sequence':3,'end_sequence':2}}, 'start_sequence'),
     ('memory', {'request':{'action':'search','query':' '}}, 'query'),

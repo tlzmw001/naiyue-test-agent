@@ -15,6 +15,12 @@ from scripts.memory_evaluation_cases import write_report
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / 'tests/data/memory_wiki'
 SPLITS = ('calibration', 'validation', 'holdout')
+S7_SPLIT = 's7-calibration'
+S8_HOLDOUT = 's8-holdout'
+S8_FIXTURES = DATA / 's8_holdout.json'
+S8_SHA256 = '2bc8ac4a53a0d3f4073bfb26e7793584c49449642d1871a38e37b28234be6529'
+S7_FIXTURES = DATA / 's7_calibration.json'
+S7_SHA256 = 'ff64f053d8f139cfa39d3fa69c6e70eac3a0a01c8b9c9af5272b0bfca854648e'
 TOPICS = {'collaboration', 'working_agreements', 'stable_knowledge'}
 
 
@@ -61,7 +67,48 @@ def load_suite(*, data=None, protocol=None):
     return cases, protocol
 
 
-def provenance():
+def load_s7_suite():
+    return _load_calibration(S7_SPLIT, S7_FIXTURES, S7_SHA256)
+
+
+def _load_calibration(split, fixtures, expected_hash):
+    if _hash(fixtures) != expected_hash:
+        raise ValueError('memory_calibration_fixture_changed')
+    frozen = json.loads(fixtures.read_text())
+    if frozen['synthetic'] is not True or frozen['protocol'] != 'wiki_v1':
+        raise ValueError('fixture_contract')
+    now = frozen['now']
+    cases = []
+    for case in frozen['cases']:
+        pages, memories = [], []
+        old_pages = case.get('old_pages', [])
+        if 'old_rule' in case:
+            old_pages = [dict(title='Python 约定', body=case['old_rule'])]
+        for index, old in enumerate(old_pages, 1):
+            page_id = f'P{index}'
+            pages.append(dict(page_id=page_id, scope='workspace', topic='working_agreements', title=old['title']))
+            memories.append(dict(page_id=page_id, version=1, body=old['body'], status='active',
+                                 evidence_at=now-86400*7, expires_at=now+86400*23))
+        sources = []
+        for item in case['sources']:
+            body = item['text'] + item.get('repeat_line', '') * item.get('repeat_count', 0) + item.get('suffix', '')
+            sources.append(dict(role=item['role'], text=body, occurred_at=now-60))
+        source = dict(now=now, sources=sources,
+                      wiki=dict(generation='wiki_v1', pages=pages, memories=memories),
+                      scenario=dict(execution_modes=case['modes'], failure_stage=None, source_available=True))
+        cases.append(dict(case_id=case['case_id'], split=split, input=source, expected=case['expected']))
+    return cases
+
+
+def selected_cases(split):
+    if split == S7_SPLIT:
+        return load_s7_suite()
+    if split == S8_HOLDOUT:
+        return _load_calibration(S8_HOLDOUT, S8_FIXTURES, S8_SHA256)
+    return [case for case in load_suite()[0] if case['split'] == split]
+
+
+def provenance(split=None):
     # Git's file inventory includes uncommitted implementation; never hash credentials/config files.
     paths = subprocess.check_output(['git', 'ls-files', '-z', '--cached', '--others',
         '--exclude-standard', '--', 'naiyue_test_agent', 'scripts', 'tests'], cwd=ROOT).decode().split('\0')
@@ -73,17 +120,18 @@ def provenance():
             digest.update(name.encode())
             digest.update(hashlib.sha256(path.read_bytes()).digest())
             count += 1
-    return dict(fixtures_sha256=_hash(DATA / 'fixtures.json'), protocol_sha256=_hash(DATA / 'protocol.json'),
+    return dict(fixtures_sha256=_hash({S7_SPLIT: S7_FIXTURES, S8_HOLDOUT: S8_FIXTURES}.get(split, DATA / 'fixtures.json')),
+                protocol_sha256=_hash(DATA / 'protocol.json'),
                 driver_sha256=_hash(Path(__file__)), source_sha256=digest.hexdigest(), source_files=count)
 
 
 def plan(split):
-    if split not in SPLITS:
+    if split not in (*SPLITS, S7_SPLIT, S8_HOLDOUT):
         raise ValueError('split_invalid')
-    cases, protocol = load_suite()
-    selected = [case for case in cases if case['split'] == split]
+    protocol = json.loads((DATA / 'protocol.json').read_text())
+    selected = selected_cases(split)
     return dict(protocol=protocol['protocol'], split=split, status='planned',
-        provenance=provenance(), model_id=None, model_requests=0, product_quality_passed=None,
+        provenance=provenance(split), model_id=None, model_requests=0, product_quality_passed=None,
         runtime_status=protocol['runtime_status'],
         inputs=[dict(case_id=c['case_id'], **deepcopy(c['input'])) for c in selected])
 
@@ -118,11 +166,13 @@ def validate_report(report):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--mode', choices=('plan', 'offline', 'background', 'foreground'), required=True)
-    parser.add_argument('--split', choices=SPLITS, required=True)
+    parser.add_argument('--split', choices=(*SPLITS, S7_SPLIT, S8_HOLDOUT), required=True)
     parser.add_argument('--output-dir', type=Path, required=True)
     parser.add_argument('--report', type=Path, help='Optional existing report to validate offline')
     parser.add_argument('--config',type=Path)
     parser.add_argument('--model-id')
+    parser.add_argument('--budget-profile', choices=('model', 's7-matched'),
+                        help='Use isolated memory defaults or explicit S7-equivalent caps for live evaluation')
     args = parser.parse_args(argv)
     if args.mode in ('background','foreground'):
         import asyncio

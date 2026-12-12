@@ -118,6 +118,7 @@ def probe_callback(budget, settings, *, output_mode='text'):
             from scripts.memory_evaluation_costs import CaseCosts
             self.costs=CaseCosts()
             self.stages = {}
+            self.native_tools = False
 
         async def on_chat_model_start(self, serialized, messages, *, run_id=None, metadata=None, **kwargs):
             from langchain_core.messages import message_to_dict
@@ -139,6 +140,14 @@ def probe_callback(budget, settings, *, output_mode='text'):
                     raise ValueError('semantic_response_shape_invalid')
                 if stage == 'followup':
                     self.outputs.append(dict(stage=stage, answer=safe_report(message.content)))
+                    return
+                if self.native_tools:
+                    observed = dict(stage=stage, tool_calls=safe_report(message.tool_calls))
+                    if message.text:
+                        observed['raw_text'] = safe_report(str(message.text))
+                    if message.invalid_tool_calls:
+                        observed['invalid_tool_calls'] = safe_report(message.invalid_tool_calls)
+                    self.outputs.append(observed)
                     return
                 self.outputs.append(dict(stage=stage,parsed=safe_report(parse_stage(message, settings, stage=stage,output_mode=output_mode))))
             except Exception as error:
@@ -174,6 +183,7 @@ async def run_case(case, repeat, catalog, model_id, callback, settings):
     callback.costs=CaseCosts()
     callback.outputs = []
     callback.inputs = []
+    callback.native_tools = True
     with tempfile.TemporaryDirectory(prefix='nyt-memory-semantic-') as temporary:
         root = Path(temporary).resolve()
         with ProjectStore(root / 'sessions.sqlite') as storage:

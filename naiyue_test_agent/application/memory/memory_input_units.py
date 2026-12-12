@@ -14,8 +14,17 @@ VISIBLE = ('unit_id','evidence_id','turn_key','message_key','role','text','origi
 
 
 def model_batch(batch):
-    return dict(units=[{k:u[k] for k in VISIBLE} for u in batch.get('units',[])],
-        complete=batch.get('complete',False),skipped=batch.get('skipped',[]),coverage=batch.get('coverage',{}))
+    units = []
+    for unit in batch.get('units', []):
+        row = {key: unit[key] for key in VISIBLE}
+        if batch.get('message_evidence'):
+            row['omitted_chars'] = unit['omitted_chars']
+            if unit['role'] == 'tool':
+                row.pop('text')
+                row['preview_parts'] = unit['preview_parts']
+        units.append(row)
+    return dict(units=units, complete=batch.get('complete',False),
+                skipped=batch.get('skipped',[]), coverage=batch.get('coverage',{}))
 
 
 def tokens(batch):

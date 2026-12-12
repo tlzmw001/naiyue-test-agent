@@ -112,11 +112,11 @@ def initialize_store(connection, database_path, *, existing):
         (14, subagent_storage.initialize), (15, memory_schema.initialize_project), (16, memory_lifecycle_schema.initialize_project), (17, memory_overview_store.initialize_project), (18, execution_storage.initialize),
         (19, execution_storage.initialize_project_local), (20, execution_storage.initialize_environments),
         (21, cloud_local.initialize),(22, cloud_receive.initialize),(23, cloud_delivery.initialize),(24, memory_evidence_schema.initialize_project),(25, memory_time_schema.initialize_project))
-    if source==26:
+    if source in (26, 27):
         from .memory_sql.memory_wiki_schema import check as check_wiki
-        check_wiki(connection)
+        check_wiki(connection, format_version=5 if source == 26 else 6)
     for target, step in steps:
-        if source==26 and target in (15,16,24,25):continue
+        if source in (26, 27) and target in (15,16,24,25):continue
         current = None
         try:
             current = read_schema_version(connection)

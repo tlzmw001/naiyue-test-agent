@@ -1,11 +1,14 @@
 """Shared memory query failure and exact condition fields."""
 
 import re
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
+
+
+SECRET = re.compile(r'(?i)(authorization\s*[:=]|bearer\s+\S+|(?:api[_-]?key|password|passwd|token|secret)\s*[:=]\s*\S+|https?://[^\s/@]+:[^\s/@]+@|-----BEGIN .*PRIVATE KEY-----|\bsk-[a-z0-9_-]{12,})')
 
 
 class MemoryReadError(ValueError):
-    pass
+    source_index: int | None = None
 
 
 def safe_memory_reason(error):
@@ -18,8 +21,9 @@ def overview_coverage_notes(notes):
     """Exclude Wiki task outcomes from source coverage, preserving legacy counts."""
     if not isinstance(notes, list):
         return notes
-    task_outcomes = ('memory_proposal_limit', 'wiki_organization_failed', 'wiki_commit_failed')
-    return [note for note in notes if note not in task_outcomes]
+    task_outcomes = ('memory_proposal_limit', 'memory_extraction_incomplete', 'wiki_organization_failed', 'wiki_commit_failed')
+    return [note for note in notes if note not in task_outcomes
+            and not (isinstance(note, str) and note.startswith('wiki_organization_budget:'))]
 
 
 CONDITIONS = ('machine', 'module', 'target', 'subject')
@@ -50,6 +54,8 @@ class EvidenceUnit(TypedDict):
     text_chars: int
     origin: Literal["new", "overlap"]
     context_only: bool
+    preview_parts: NotRequired[list[dict]]
+    omitted_chars: NotRequired[int]
     partial_before: bool
     partial_after: bool
     tool_pair_status: Literal["not_tool", "paired", "missing", "invalid"]
@@ -64,6 +70,7 @@ class MemoryBatch(TypedDict):
     skipped: list[str]
     context_char_limit: int
     coverage: dict
+    message_evidence: NotRequired[bool]
 
 
 class BoundProposal(TypedDict):

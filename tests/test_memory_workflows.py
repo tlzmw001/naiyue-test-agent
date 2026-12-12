@@ -22,11 +22,11 @@ from naiyue_test_agent.tools.history import create_history_tool
 from naiyue_test_agent.tools.memory import create_memory_tool
 from test_async_application import StreamingToolModel, call
 from test_memory_application import config
-from test_memory_jobs import response
+from test_memory_jobs import MemoryToolModel, extraction_response
+from memory_wiki_helpers import extract, review_read, review_plan, review_add
 from test_memory_lifecycle import proposal
 from test_memory_tool import opened
 from test_memory_wiki_pagination import decode_content
-from test_memory_wiki_worker import finish, read
 
 
 WORKFLOWS = {item['id']: item for item in json.loads((Path(__file__).resolve().parents[1] /
@@ -64,11 +64,11 @@ def record_request(value, sources):
     content = {key: field for key, field in value.items() if key != 'kind'}
     page = dict(topic='working_agreements', title=content['title'], description=content['subject'])
     return dict(action='record', scope='workspace', proposal=content,
-                destination={'new_page': page}, sources=sources)
+                destination={'new_page': page}, source_refs=sources)
 
 
 async def record(app, model, sid, text, proposals):
-    calls = [call('memory', {'request': record_request(value, [dict(current_user=True, quote=text)])},
+    calls = [call('memory', {'request': record_request(value, ['current_user'])},
                   f'seed-{index}').tool_calls[0] for index, value in enumerate(proposals)]
     result = await turn(app, model, sid, text, AIMessage(content='', tool_calls=calls), AIMessage(content='已保存约定'))
     rows = [messages(result)[f'seed-{index}'] for index in range(len(proposals))]
@@ -80,14 +80,16 @@ def source_ref(app, sid, message, quote):
     parent = app.host.sessions._persistence.storage.sessions.get(sid)
     saved, = app.host.sessions._persistence.storage.database.read_rows('''SELECT revision FROM naiyue_chat_messages
         WHERE session_id=? AND thread_id=? AND message_id=?''', (sid, parent['thread_id'], message.id))
-    return dict(session_id=sid, thread_id=parent['thread_id'], message_id=message.id,
-        revision=saved['revision'], conversation_revision=parent['conversation_revision'],
-        quote=quote, offset=message.content.index(quote))
+    from naiyue_test_agent.contracts.memory_source_refs import encode_source_ref
+    start = message.content.index(quote)
+    return encode_source_ref(parent['project_id'], sid, parent['thread_id'],
+        dict(message_id=message.id, revision=saved['revision'], conversation_revision=parent['conversation_revision'],
+             offset=start, next_offset=start + len(quote)))
 
 
 def test_w01_first_directory_formal_history_and_no_other_session_execution(monkeypatch, tmp_path):
     async def scenario():
-        root, worker = StreamingToolModel(replies=[]), StreamingToolModel(replies=[response()])
+        root, worker = StreamingToolModel(replies=[]), MemoryToolModel(replies=[extraction_response()])
         async with opened(monkeypatch, tmp_path, root, settings=settings(tmp_path),
                 tools=tools('memory', 'history'), models={'A': root, 'M': worker}) as app:
             old = await app.host.sessions.create_workspace('A', tmp_path)
@@ -249,7 +251,7 @@ except Exception as error:
     asyncio.run(scenario())
 
 
-class GatedWikiProposal(StreamingToolModel):
+class GatedWikiProposal(MemoryToolModel):
     branch: str
     page_id: str = ''
     evidence_id: str = ''
@@ -262,25 +264,21 @@ class GatedWikiProposal(StreamingToolModel):
             old = next(unit for unit in payload['batch']['units']
                        if unit['role'] == 'human' and '以后并发规则使用旧选择' in unit['text'])
             self.evidence_id = old['evidence_id']
-            item = dict(proposal(title='并发规则', subject='concurrent rule', body='并发规则旧选择'),
-                        matter='并发规则', topic='working_agreements', scope='workspace',
-                        sources=[dict(evidence_id=self.evidence_id)])
-            item.pop('kind')
-            return response(proposals=[item])
+            return extract([dict(title='并发规则', body='并发规则旧选择', reason='用户长期约定',
+                                 scope='workspace', topic='working_agreements', basis='user_declaration',
+                                 evidence_ids=[self.evidence_id])])
         # After forget, read the fresh catalog so the evidence suppression gate is exercised.
         # For correction, retain the completed pre-update page read to exercise snapshot CAS.
         if (self.branch == 'forget' and step == 2) or (self.branch == 'correct' and step == 4):
             self.entered.set()
             await self.release.wait()
         if step == 2:
-            return read(dict(action='list_pages'))
+            return review_read(action='list_pages')
         if self.branch == 'forget':
-            return finish(decisions=[dict(relation='add', proposal_ids=['P1'], destination='N1')],
-                          page_changes=[dict(ref='N1', topic='working_agreements', title='并发规则', description='')])
+            return review_add('并发规则')
         if step == 3:
-            return read(dict(action='read_page', page_id=self.page_id))
-        return finish(decisions=[dict(relation='supplement', proposal_ids=['P1'], old_refs=['O1'],
-                                      target_old_ref='O1', evidence_ids=[self.evidence_id])])
+            return review_read(action='read_page', page_id=self.page_id)
+        return review_plan(dict(action='UPDATE', p='P1', old='O1', body='并发规则旧选择'))
 
 
 @pytest.mark.parametrize('branch', ['correct', 'forget'])
@@ -300,28 +298,27 @@ def test_w04_other_session_rejects_inflight_old_update_or_suppressed_record(monk
             await asyncio.wait_for(worker.entered.wait(), 5)
             second = await app.host.sessions.create_workspace('A', tmp_path)
             change = dict(action='update' if branch == 'correct' else 'forget', scope='workspace',
-                memory_id=original['memory_id'], expected_version=1,
-                sources=[dict(current_user=True, quote='更正并发规则为新选择' if branch == 'correct' else '遗忘并发规则旧选择')])
+                target=dict(memory_id=original['memory_id'], expected_version=1), source_refs=['current_user'])
             if branch == 'correct':
                 change['change'] = dict(mode='replace', proposal=dict(title='并发规则', subject='concurrent rule',
                     body='并发规则新选择', basis='user_declaration', intent='activate', reason='用户更正'))
             else:change['reason'] = '用户显式遗忘'
-            changed = await turn(app, root, second, change['sources'][0]['quote'],
+            changed = await turn(app, root, second, '更正并发规则为新选择' if branch == 'correct' else '遗忘并发规则旧选择',
                 call('memory', {'request': change}, 'change'), AIMessage(content='已处理'))
             assert messages(changed)['change'].status == 'success'
-            from naiyue_test_agent.application.memory import memory_organization
-            rejected, query = [], memory_organization.commit_group
+            from naiyue_test_agent.application.memory import memory_review_changes
+            rejected, query = [], memory_review_changes.transaction
             def observed(*args, **kwargs):
                 try:return query(*args, **kwargs)
                 except MemoryReadError as error:
                     rejected.append(str(error)); raise
-            monkeypatch.setattr(memory_organization, 'commit_group', observed)
+            monkeypatch.setattr(memory_review_changes, 'transaction', observed)
             worker.release.set(); await app.host.sessions._sessions.memory_jobs.wait_idle()
             status = await app.host.tasks.output(receipt['task_id'], session_id=first, workspace_root=tmp_path)
             counts = json.loads(status['output'])
             assert status['result_status'] == 'partial' and status['cleanup_confirmed']
             assert counts['overview_saved'] == 1 and counts['memory_saved'] == 0 and counts['failed'] == 1
-            assert ('memory_conflict' if branch == 'correct' else 'memory_source_suppressed') in rejected
+            assert ('memory_cursor_stale' if branch == 'correct' else 'memory_source_suppressed') in rejected
             checked = await turn(app, root, second, '核对权威记忆状态',
                 call('memory', {'request': dict(action='search', scope='workspace', query='并发规则')}, 'verify'), AIMessage(content='权威状态已核对'))
             rows = decode_content(json.loads(messages(checked)['verify'].content))['entries']

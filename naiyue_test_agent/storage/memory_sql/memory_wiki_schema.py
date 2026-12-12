@@ -1,20 +1,60 @@
-"""Wiki format5 DDL; caller owns the transaction. Never used by default startup yet."""
+"""Wiki schema and migration for message-level sources; caller owns the transaction."""
 from uuid import uuid4
 
-FORMAT = 5
-PROJECT_SCHEMA = 26
+FORMAT = 6
+PROJECT_SCHEMA = 27
 TOPICS = ('collaboration','working_agreements','stable_knowledge')
 
 
-def create(c, *, scope, workspace_id, now):
-    if scope not in ('workspace','personal') or (scope=='personal') != (workspace_id is None):
-        raise ValueError('memory_scope_mismatch')
-    c.execute('''CREATE TABLE naiyue_memory_info(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-        format_version INTEGER NOT NULL CHECK(format_version=5),generation_id TEXT NOT NULL,
+def _create_info(c, format_version):
+    c.execute(f'''CREATE TABLE naiyue_memory_info(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+        format_version INTEGER NOT NULL CHECK(format_version={format_version}),generation_id TEXT NOT NULL,
         catalog_revision INTEGER NOT NULL CHECK(catalog_revision>=0),started_at REAL NOT NULL,
         scope TEXT NOT NULL CHECK(scope IN ('workspace','personal')),workspace_id TEXT,
         CHECK((scope='personal' AND workspace_id IS NULL) OR (scope='workspace' AND workspace_id IS NOT NULL)))''')
-    c.execute('INSERT INTO naiyue_memory_info VALUES(1,5,?,0,?,?,?)',(uuid4().hex,now,scope,workspace_id))
+
+
+def _create_sources(c, format_version):
+    required = 'NOT NULL' if format_version == 5 else ''
+    formats = '1' if format_version == 5 else '1,2'
+    ranges = '' if format_version == 5 else '''visible_ranges_json TEXT,
+        CHECK((evidence_format=1 AND quote IS NOT NULL AND start_offset IS NOT NULL
+            AND end_offset IS NOT NULL AND visible_ranges_json IS NULL)
+            OR (evidence_format=2 AND quote IS NULL AND start_offset IS NULL AND end_offset IS NULL
+            AND visible_ranges_json IS NOT NULL AND json_valid(visible_ranges_json))),'''
+    c.execute(f'''CREATE TABLE naiyue_memory_sources(source_id INTEGER PRIMARY KEY,memory_id TEXT NOT NULL,
+        memory_version INTEGER NOT NULL,source_workspace_id TEXT NOT NULL,session_id TEXT NOT NULL,thread_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,revision INTEGER NOT NULL,conversation_revision INTEGER NOT NULL,reply_id TEXT,tool_call_id TEXT,
+        role TEXT NOT NULL,occurred_at REAL NOT NULL,quote TEXT {required} CHECK(length(quote)<=300),
+        start_offset INTEGER {required},end_offset INTEGER {required},evidence_format INTEGER,user_origin INTEGER,
+        tool_success INTEGER,verified_at REAL,supports_scope INTEGER NOT NULL CHECK(supports_scope IN (0,1)),
+        {ranges}
+        CHECK(supports_scope=0 OR (role='human' AND user_origin=1 AND evidence_format IN ({formats}) AND verified_at IS NOT NULL)))''')
+    c.execute('CREATE INDEX wiki_sources ON naiyue_memory_sources(memory_id,memory_version,source_id)')
+
+
+def upgrade_message_sources(c):
+    check(c, format_version=5)
+    info = tuple(c.execute('SELECT * FROM naiyue_memory_info').fetchone())
+    c.execute('DROP TABLE naiyue_memory_info')
+    _create_info(c, FORMAT)
+    c.execute('INSERT INTO naiyue_memory_info VALUES(?,?,?,?,?,?,?)', (info[0], FORMAT, *info[2:]))
+    c.execute('ALTER TABLE naiyue_memory_sources RENAME TO previous_wiki_sources')
+    c.execute('DROP INDEX wiki_sources')
+    _create_sources(c, FORMAT)
+    from .memory_wiki_writes import SOURCES
+    columns = ','.join(('source_id', 'memory_id', 'memory_version', *SOURCES[:-1]))
+    c.execute(f'INSERT INTO naiyue_memory_sources({columns}) SELECT {columns} FROM previous_wiki_sources')
+    c.execute('DROP TABLE previous_wiki_sources')
+    check(c)
+
+
+def create(c, *, scope, workspace_id, now, format_version=FORMAT):
+    if scope not in ('workspace','personal') or (scope=='personal') != (workspace_id is None):
+        raise ValueError('memory_scope_mismatch')
+    _create_info(c, format_version)
+    c.execute('INSERT INTO naiyue_memory_info VALUES(1,?,?,0,?,?,?)',
+              (format_version, uuid4().hex, now, scope, workspace_id))
     c.execute('''CREATE TABLE naiyue_memory_pages(page_id TEXT PRIMARY KEY,scope TEXT NOT NULL,workspace_id TEXT,
         topic TEXT NOT NULL CHECK(topic IN ('collaboration','working_agreements','stable_knowledge')),
         title TEXT NOT NULL CHECK(length(title) BETWEEN 1 AND 160 AND length(CAST(title AS BLOB))<=480),
@@ -37,14 +77,7 @@ def create(c, *, scope, workspace_id, now):
         snapshot_json TEXT NOT NULL CHECK(json_valid(snapshot_json)),superseded_at REAL,
         PRIMARY KEY(memory_id,version))''')
     c.execute('CREATE INDEX wiki_superseded ON naiyue_memory_versions(superseded_at,memory_id,version)')
-    c.execute('''CREATE TABLE naiyue_memory_sources(source_id INTEGER PRIMARY KEY,memory_id TEXT NOT NULL,
-        memory_version INTEGER NOT NULL,source_workspace_id TEXT NOT NULL,session_id TEXT NOT NULL,thread_id TEXT NOT NULL,
-        message_id TEXT NOT NULL,revision INTEGER NOT NULL,conversation_revision INTEGER NOT NULL,reply_id TEXT,tool_call_id TEXT,
-        role TEXT NOT NULL,occurred_at REAL NOT NULL,quote TEXT NOT NULL CHECK(length(quote)<=300),
-        start_offset INTEGER NOT NULL,end_offset INTEGER NOT NULL,evidence_format INTEGER,user_origin INTEGER,
-        tool_success INTEGER,verified_at REAL,supports_scope INTEGER NOT NULL CHECK(supports_scope IN (0,1)),
-        CHECK(supports_scope=0 OR (role='human' AND user_origin=1 AND evidence_format=1 AND verified_at IS NOT NULL)))''')
-    c.execute('CREATE INDEX wiki_sources ON naiyue_memory_sources(memory_id,memory_version,source_id)')
+    _create_sources(c, format_version)
     c.execute('''CREATE TABLE naiyue_memory_suppression(source_hash TEXT PRIMARY KEY,forgotten_at REAL NOT NULL)''')
     c.execute('''CREATE TABLE naiyue_memory_page_links(from_page_id TEXT NOT NULL REFERENCES naiyue_memory_pages(page_id),
         to_scope TEXT NOT NULL CHECK(to_scope IN ('workspace','personal')),to_page_id TEXT NOT NULL,
@@ -76,16 +109,16 @@ def owner(c, scope, workspace_id):
     return dict(row)
 
 
-def check(c):
+def check(c, *, format_version=FORMAT):
     from .memory_wiki_writes import FIELDS, SOURCES
     row=c.execute('SELECT * FROM naiyue_memory_info').fetchall()
-    if len(row)!=1 or row[0]['format_version']!=FORMAT:raise ValueError('memory_invalid_format')
+    if len(row)!=1 or row[0]['format_version']!=format_version:raise ValueError('memory_invalid_format')
     columns={r[1] for r in c.execute('PRAGMA table_info(naiyue_memories)')}
     if 'kind' in columns or not set(FIELDS)<=columns:raise ValueError('memory_invalid_format')
     for table, fields in {
         'naiyue_memory_info':{'generation_id','catalog_revision','started_at','scope','workspace_id'},
         'naiyue_memory_pages':{'topic','version','description','scope','workspace_id'},
-        'naiyue_memory_sources':set(SOURCES)|{'source_id','memory_id','memory_version'},
+        'naiyue_memory_sources':set(SOURCES if format_version == FORMAT else SOURCES[:-1])|{'source_id','memory_id','memory_version'},
         'naiyue_memory_versions':{'superseded_at','snapshot_json'},
         'naiyue_memory_page_links':{'from_page_id','to_scope','to_page_id'},
         'naiyue_memory_suppression':{'source_hash','forgotten_at'},
@@ -116,3 +149,8 @@ def check(c):
         WHERE p.page_id IS NULL OR p.scope!=m.scope OR p.workspace_id IS NOT m.workspace_id LIMIT 1''').fetchone():
         raise ValueError('memory_invalid_format')
     if c.execute('PRAGMA foreign_key_check').fetchone() is not None:raise ValueError('memory_invalid_format')
+    if format_version == FORMAT:
+        from .sources import stored_ranges
+        values = c.execute('SELECT visible_ranges_json FROM naiyue_memory_sources WHERE evidence_format=2')
+        if any(stored_ranges(item[0]) is None for item in values):
+            raise ValueError('memory_invalid_format')

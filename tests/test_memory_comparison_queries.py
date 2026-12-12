@@ -106,4 +106,4 @@ def test_organization_schema_binds_read_scope_in_code():
 def test_extraction_scope_fallback_is_explicit_in_current_prompt():
     text = EXTRACT_PROMPT.format(overview_chars=1200, max_proposals=8)
     assert 'Scope workspace by default' in text
-    assert 'not by keywords' in text and 'those same E IDs' in text
+    assert "genuine user's generally applicable preference" in text and 'Personal requires a cited user message' in text

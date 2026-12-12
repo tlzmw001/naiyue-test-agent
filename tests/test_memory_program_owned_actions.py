@@ -158,21 +158,20 @@ def test_prompt_teaches_actions_and_inheritance():
 
 @pytest.mark.parametrize('extra',[False,True])
 @pytest.mark.parametrize('allowed',[False,True])
-def test_worker_source_only_handles_missing_old_archive_without_retry(archive,tmp_path,extra,allowed):
+def test_worker_update_preserves_content_when_old_archive_is_missing(archive,tmp_path,extra,allowed):
     import asyncio,time
-    from langchain_core.messages import AIMessage,HumanMessage
-    from test_memory_batches import save, batch, result
-    from memory_wiki_helpers import proposed
-    from test_memory_wiki_worker import finish, read
+    from langchain_core.messages import HumanMessage
+    from test_memory_batches import save, batch
+    from memory_wiki_helpers import proposed, extract, extraction_proposal, review_plan, review_read
     from test_memory_job_runner import fixture
-    from test_async_application import StreamingToolModel
+    from test_memory_jobs import MemoryToolModel
     from naiyue_test_agent.application.memory.memory_wiki_protocol import bind_extraction
     from naiyue_test_agent.application.memory.memory_job_runner import drive
     async def run():
         now=time.time();old_text='本地和CI回归使用隔离环境。'
         archive.memory.prepare_wiki(now=now)
         save(archive,[HumanMessage(id='old',content=old_text,additional_kwargs={'naiyue_human_input':True})],occurred_at=now-20)
-        model=StreamingToolModel(replies=[]);service,job,events=fixture(archive,tmp_path,model)
+        model=MemoryToolModel(replies=[]);service,job,events=fixture(archive,tmp_path,model)
         try:
             p=dict(proposed(),matter='回归环境',subject='回归环境',body=old_text)
             bound = bind_extraction(p, batch(archive), 1)
@@ -185,15 +184,14 @@ def test_worker_source_only_handles_missing_old_archive_without_retry(archive,tm
                 archive.database.connection.execute('DELETE FROM naiyue_chat_messages WHERE message_id=?',('old',))
             eid=next(u['evidence_id'] for u in batch(archive)['units'] if u['message_id']=='new')
             p.update(body='仅确认本地回归，CI未重新确认。',sources=[dict(evidence_id=eid)])
-            d = dict(relation='supplement', proposal_ids=['P1'], old_refs=['O1'], target_old_ref='O1',
-                     confirmation_scope='partial', evidence_ids=[eid])
+            d = dict(action='UPDATE', p='P1', old='O1', body=old_text)
             if extra:
-                d['proposal'] = dict(bound['proposal'], body=old_text + '本次只确认本地。')
+                d['title'] = bound['proposal']['title']
             model.replies = [
-                AIMessage(content=json.dumps(result(proposals=[p]))),
-                read(dict(action='list_pages')),
-                read(dict(action='read_page', page_id=first['page_id'])),
-                finish(decisions=[d]),
+                extract([extraction_proposal(p)]),
+                review_read(action='list_pages'),
+                review_read(action='read_page', page_id=first['page_id']),
+                review_plan(d),
             ]
             job.upper = 2
             service.allowed=lambda request:allowed or request['action']!='update'
@@ -203,8 +201,9 @@ def test_worker_source_only_handles_missing_old_archive_without_retry(archive,tm
             row=dict(archive.database.connection.execute('SELECT * FROM naiyue_memories').fetchone())
             assert row['memory_id']==first['memory_id'] and row['version']==1+int(allowed)
             assert row['body'] == old_text and row['last_confirmed_at'] == first['evidence_at']
-            for key in ('evidence_at', 'expires_at', 'status'):
+            for key in ('expires_at', 'status'):
                 assert row[key] == first[key]
+            assert (row['evidence_at'] > first['evidence_at']) is allowed
             refs=archive.database.connection.execute('SELECT message_id FROM naiyue_memory_sources WHERE memory_version=?',
                 (row['version'],)).fetchall()
             assert {r[0] for r in refs}==({'old','new'} if allowed else {'old'})
@@ -224,14 +223,13 @@ def test_native_adapter_reuses_bound_proposal_without_rewriting(archive,tmp_path
     from langchain_core.messages import HumanMessage
     from http_observation_helpers import sdk_catalog
     from test_memory_structured_output import wire_response
-    from memory_wiki_helpers import proposed
-    from langchain_core.messages import AIMessage
-    from test_memory_batches import save,result
+    from memory_wiki_helpers import proposed, extract, extraction_proposal, review_read, review_add
+    from naiyue_test_agent.model_access import MODEL_LIMITS_METADATA_KEY
+    from test_memory_batches import save
     from test_memory_job_runner import fixture
     from naiyue_test_agent.application.memory.memory_job_runner import drive
     async def run():
         import time
-        from test_memory_wiki_worker import finish, read
 
         at = time.time() - 1
         archive.memory.prepare_wiki(now=at)
@@ -239,18 +237,18 @@ def test_native_adapter_reuses_bound_proposal_without_rewriting(archive,tmp_path
              occurred_at=at)
         sent=[]
         replies = [
-            AIMessage(content=json.dumps(result(proposals=[proposed()]))),
-            read(dict(action='list_pages')),
-            finish(decisions=[dict(relation='add', proposal_ids=['P1'], destination='N1')],
-                   page_changes=[dict(ref='N1', topic='working_agreements', title='环境', description='')]),
+            extract([extraction_proposal(proposed())]),
+            review_read(action='list_pages'), review_add('环境'),
         ]
         def serve(request):
             sent.append(json.loads(request.content))
-            value = json.loads(replies[len(sent)-1].content)
-            return wire_response(request, provider, mode, value,
-                name='WikiExtractionResult' if len(sent) == 1 else 'OrganizationResult')
+            action, = replies[len(sent)-1].tool_calls
+            return wire_response(request, provider, 'function_calling', action['args'],
+                                 name=action['name'], call_id=f'call-{len(sent)}')
         async with sdk_catalog(provider,serve=serve) as catalog:
             model=catalog.get('A');model.profile={**(model.profile or {}),'memory_output':mode}
+            model.metadata = {**(model.metadata or {}), MODEL_LIMITS_METADATA_KEY: {
+                'context_window_tokens': 128000, 'max_output_tokens': 16384}}
             service,job,events=fixture(archive,tmp_path,model)
             try:
                 await drive(service,job)

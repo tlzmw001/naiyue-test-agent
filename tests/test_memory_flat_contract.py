@@ -1,4 +1,6 @@
 """The extraction model supplies meaning; trusted snapshots own write metadata."""
+from memory_wiki_helpers import extract, extraction_proposal, review_read, review_add
+
 
 import asyncio
 from memory_comparison_helpers import staged_replies
@@ -91,13 +93,16 @@ def test_update_cannot_select_hidden_ambiguous_incomplete_or_different_scope_rec
 
 def test_prepare_sends_compact_sources_and_keeps_the_trusted_envelope(archive, tmp_path):
     from naiyue_test_agent.application.memory.memory_job_runner import _prepare
+    from naiyue_test_agent.application.memory.memory_extraction_agent import Extraction
+    from test_memory_jobs import MemoryToolModel
+
     async def scenario():
         at = time.time() - 10
         save(archive, [HumanMessage(id='human', content='使用.venv',
             additional_kwargs={'naiyue_human_input': True})], occurred_at=at)
-        service, job, _ = fixture(archive, tmp_path, StreamingToolModel(replies=staged_replies([])))
+        service, job, _ = fixture(archive, tmp_path, MemoryToolModel(replies=[]))
         try:
-            prepared = await _prepare(service, job, job.upper)
+            prepared = await _prepare(service, job, job.upper, Extraction(job, service.settings))
             trusted, messages = prepared[:2]
             payload = json.loads(messages[-1].content)
             visible = payload['batch']['units'][0]
@@ -146,25 +151,24 @@ def test_frozen_update_cannot_overwrite_a_newer_version_in_real_store(archive, t
 
 def test_wiki_worker_saves_valid_item_independently_of_invalid_proposal(archive, tmp_path):
     from naiyue_test_agent.application.memory.memory_job_runner import drive
-    from test_memory_wiki_worker import finish, read
+    from test_memory_jobs import MemoryToolModel
 
     async def scenario():
         archive.memory.prepare_wiki(now=time.time())
         save(archive, [HumanMessage(id='human', content='使用.venv',
             additional_kwargs={'naiyue_human_input': True})], occurred_at=time.time() - 1)
-        model = StreamingToolModel(replies=[
-            response([wiki_proposal(), {'action': 'invented'}]),
-            read(dict(action='list_pages')),
-            finish(decisions=[dict(relation='add', proposal_ids=['P1'], destination='N1')],
-                   page_changes=[dict(ref='N1', topic='working_agreements', title='环境', description='')]),
+        model = MemoryToolModel(replies=[
+            extract([extraction_proposal(wiki_proposal()), {'action': 'invented'}]),
+            extract([extraction_proposal(wiki_proposal()), {'action': 'invented'}]),
+            review_read(action='list_pages'), review_add('环境'),
         ])
-        service, job, events = fixture(archive, tmp_path, model)
+        service, job, events = fixture(archive, tmp_path, model, max_model_calls=2)
         try:
             await drive(service, job)
             assert job.saved == job.overview_saved == job.failed == 1
-            assert job.result_status == 'partial' and len(model.seen) == 3 and not model.replies
+            assert job.result_status == 'partial' and len(model.seen) == 4 and not model.replies
             assert [e.event_type for e in events if e.event_type in ('model_call_started', 'model_call_finished')] == [
-                'model_call_started', 'model_call_finished'] * 3
+                'model_call_started', 'model_call_finished'] * 4
             rows = archive.database.connection.execute('SELECT body, status FROM naiyue_memories').fetchall()
             assert [tuple(row) for row in rows] == [('使用.venv', 'active')]
         finally:

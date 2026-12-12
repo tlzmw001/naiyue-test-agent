@@ -9,7 +9,7 @@ from .writes import MemoryWriter, FIELDS as OLD_FIELDS, SOURCE_FIELDS
 from .memory_wiki_schema import owner, TOPICS
 
 FIELDS=tuple(k for k in OLD_FIELDS if k!='kind')+('page_id',)
-SOURCES=SOURCE_FIELDS+('supports_scope',)
+SOURCES=SOURCE_FIELDS+('supports_scope','visible_ranges_json')
 IDENTITY=('source_workspace_id','session_id','thread_id','message_id','revision','conversation_revision','start_offset','end_offset')
 logger=logging.getLogger(__name__)
 
@@ -88,7 +88,7 @@ class WikiWriter(MemoryWriter):
             needed={row['page_id']} | ({old['page_id']} if old else set())
             if not needed<=expected_pages.keys():_fail('memory_page_version_required')
             if not sources or len(sources)>8 or len({_identity(s) for s in sources})!=len(sources):_fail('memory_source_capacity')
-            if any(s.get('evidence_format')!=1 or s.get('verified_at') is None for s in sources):_fail('memory_source_unverified')
+            if any(s.get('evidence_format') not in (1,2) or s.get('verified_at') is None for s in sources):_fail('memory_source_unverified')
             supports=[s for s in sources if s.get('supports_scope')]
             if self.scope=='personal' and not supports:_fail('memory_scope_evidence_required')
             if self.scope=='workspace' and supports:_fail('memory_scope_mismatch')
@@ -131,6 +131,34 @@ class WikiWriter(MemoryWriter):
         if pages:
             c.execute('UPDATE naiyue_memory_info SET catalog_revision=catalog_revision+1')
         return dict(page_ids=list(expected_pages),memory_ids=[r['memory_id'] for r,_ in prepared])
+
+    def validate_review_rows(self, topic, pages, memories):
+        """Validate the final active set with SQL NULL-safe condition comparisons."""
+        counts = {pid: self._count(pid) for pid in pages}
+        final = counts.copy()
+        seen = set()
+        for item in memories.values():
+            row = item['row']
+            pid = row['page_id']
+            old = self.current(row['memory_id'], self.scope, self.workspace_id)
+            if old is not None:
+                final[old['page_id']] -= 1
+            if row['status'] != 'active':
+                continue
+            final[pid] += 1
+            signature = tuple(row[k] for k in ('body', 'machine', 'module', 'target', 'subject'))
+            existing = self._connection.execute(
+                """SELECT m.memory_id FROM naiyue_memories m
+                JOIN naiyue_memory_pages p ON p.page_id=m.page_id
+                WHERE p.topic=? AND m.scope=? AND m.workspace_id IS ?
+                AND m.status='active' AND m.expires_at>? AND m.body=?
+                AND m.machine IS ? AND m.module IS ? AND m.target IS ? AND m.subject IS ?""",
+                (topic, self.scope, self.workspace_id, self.now, *signature))
+            if signature in seen or any(value[0] not in memories for value in existing):
+                _fail('memory_duplicate')
+            seen.add(signature)
+        if any(final[pid] > self.capacity and final[pid] > counts[pid] for pid in counts):
+            _fail('memory_topic_full')
 
     def _count(self,page_id):
         return self._connection.execute('''SELECT COUNT(*) FROM naiyue_memories WHERE page_id=?

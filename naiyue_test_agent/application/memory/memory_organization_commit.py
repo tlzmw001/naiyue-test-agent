@@ -3,8 +3,7 @@ import json
 import time
 from uuid import uuid4
 from naiyue_test_agent.contracts.memory import MemoryReadError,CONDITIONS
-from naiyue_test_agent.tools.memory_wiki_actions import compile_wiki_request
-from naiyue_test_agent.tools.memory_writes import MemorySource
+from naiyue_test_agent.tools.memory_wiki_actions import compile_resolved_wiki_request
 from .memory_wiki_protocol import Finish
 from .memory_wiki_mutations import commit,_merge
 from . import memory_sources as evidence
@@ -89,7 +88,11 @@ def _compile(stage,archive,namespace,caller,ledger,proposals,raw,settings,now,al
         if len(set(d.evidence_ids))!=len(d.evidence_ids) or not set(d.evidence_ids)<=source_map.keys():fail()
         selected_units={u['evidence_id']:u for p in chosen for u in p['evidence']}
         if d.evidence_ids and not any(selected_units[e]['origin']=='new' for e in d.evidence_ids):fail('memory_new_evidence_required')
-        refs=[MemorySource.model_validate(source_map[e][0]).model_dump(mode='json') for e in d.evidence_ids]
+        if ledger.scope == 'personal':
+            for proposed in chosen:
+                if not set(d.evidence_ids).intersection(proposed['scope_evidence_ids']):
+                    fail('memory_scope_evidence_required')
+        refs=[source_map[e][0] for e in d.evidence_ids]
         indexes=[i for i,e in enumerate(d.evidence_ids) if source_map[e][1]]
         if d.relation in ('move','split'):
             if target is None or len(rows)!=1 or chosen or refs or d.destination is None:fail()
@@ -120,7 +123,7 @@ def _compile(stage,archive,namespace,caller,ledger,proposals,raw,settings,now,al
                 localindexes=[i for i,e in enumerate(selected) if source_map[e][1]]
                 validation=Staged(stage.writer)
                 validation.matches=lambda *a:[]
-                normalized=compile_wiki_request({'request':dict(action='record',scope=ledger.scope,
+                normalized=compile_resolved_wiki_request({'request':dict(action='record',scope=ledger.scope,
                     destination=dict(page_id=target['page_id'],expected_page_version=page(target['page_id'])['expected_version']),
                     proposal=proposed['proposal'],sources=localrefs,scope_source_indexes=localindexes)})
                 commit(validation,archive,namespace,caller,normalized,settings,now)
@@ -144,7 +147,7 @@ def _compile(stage,archive,namespace,caller,ledger,proposals,raw,settings,now,al
                 validation=Staged(stage.writer)
                 members={r['memory_id'] for r in rows}
                 validation.matches=lambda *a:[r for r in stage.matches(*a) if r['memory_id'] not in members]
-                normalized=compile_wiki_request({'request':dict(action='update',scope=ledger.scope,
+                normalized=compile_resolved_wiki_request({'request':dict(action='update',scope=ledger.scope,
                     memory_id=target['memory_id'],expected_version=target['version'],
                     change=dict(mode='replace',proposal=p),sources=refs,scope_source_indexes=indexes)})
                 if not allowed(normalized):fail('memory_permission_denied')
@@ -181,7 +184,7 @@ def _compile(stage,archive,namespace,caller,ledger,proposals,raw,settings,now,al
             request=dict(action='record',scope=ledger.scope,destination=destination,proposal=p,sources=refs,scope_source_indexes=indexes)
         authorize(request['action'])
         # Exact parameters are checked as well as action/scope rules.
-        normalized=compile_wiki_request({'request':request})
+        normalized=compile_resolved_wiki_request({'request':request})
         if not allowed(normalized):fail('memory_permission_denied')
         if request['action']=='record' and dest['expected_version'] is None:
             # Reuse the program-assigned N page identity inside the existing compiler.

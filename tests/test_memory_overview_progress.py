@@ -6,14 +6,12 @@ import time
 
 import pytest
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-from langchain_core.messages.utils import count_tokens_approximately
-from naiyue_test_agent.application.memory.memory_wiki_protocol import WikiExtractionResult as ExtractionResult
+from langchain_core.messages import AIMessage, HumanMessage
 
 from naiyue_test_agent.storage.memory_sql import memory_overview_store as store
-from test_async_application import StreamingToolModel
+from test_memory_jobs import MemoryToolModel, extraction_response
 from test_memory_batches import archive, save
-from test_memory_job_runner import fixture, response, until
+from test_memory_job_runner import fixture, until
 
 
 def test_many_batches_and_two_tasks_inherit_used_overview_range_and_omissions(archive, tmp_path):
@@ -21,7 +19,7 @@ def test_many_batches_and_two_tasks_inherit_used_overview_range_and_omissions(ar
     async def scenario():
         save(archive, [HumanMessage(id='secret', content='password = SYNTHETIC_NOT_A_CREDENTIAL'),
             HumanMessage(id='long', content='visible source。' * 200)])
-        first_model = StreamingToolModel(replies=[response() for _ in range(10)])
+        first_model = MemoryToolModel(replies=[extraction_response() for _ in range(10)])
         first_service, first, _ = fixture(archive, tmp_path, first_model,
             max_input_tokens=16000, read_chunk_chars=20, max_batches=10, batch_read_chars=1024, batch_overlap_chars=0)
         first.upper = 2
@@ -33,7 +31,7 @@ def test_many_batches_and_two_tasks_inherit_used_overview_range_and_omissions(ar
             assert saved['coverage']['skipped'] == ['sensitive:1']
             assert not any(note.startswith('partial_source:') for note in saved['coverage']['skipped'])
             save(archive, [HumanMessage(id='later', content='new saved work')])
-            second_model = StreamingToolModel(replies=[response()])
+            second_model = MemoryToolModel(replies=[extraction_response()])
             second_service, second, _ = fixture(archive, tmp_path, second_model)
             second.task_id = 'b' * 32; second.start = (3, 0); second.upper = 3
             try:
@@ -57,15 +55,15 @@ def test_failed_accepted_range_is_a_hole_in_the_next_successful_overview(archive
     async def scenario():
         save(archive, [HumanMessage(id='secret', content='password = SYNTHETIC_NOT_A_CREDENTIAL'),
             *[HumanMessage(id=f'm{i}', content=f'work {i}') for i in range(2, 7)]])
-        service1, first, _ = fixture(archive, tmp_path, StreamingToolModel(replies=[response()]))
+        service1, first, _ = fixture(archive, tmp_path, MemoryToolModel(replies=[extraction_response()]))
         first.upper = 2
         await drive(service1, first)
-        failed_service, failed, _ = fixture(archive, tmp_path, StreamingToolModel(replies=[AIMessage(content='{')]))
+        failed_service, failed, _ = fixture(archive, tmp_path, MemoryToolModel(replies=[AIMessage(content='{',response_metadata={'finish_reason':'length'})]))
         failed.task_id = 'b' * 32; failed.start = (3, 0); failed.upper = 4
         archive.memory.accept('session', thread_id='root-thread', conversation_revision=0, upper=4)
         await drive(failed_service, failed)
         assert failed.result_status == 'failed'
-        service3, third, _ = fixture(archive, tmp_path, StreamingToolModel(replies=[response()]))
+        service3, third, _ = fixture(archive, tmp_path, MemoryToolModel(replies=[extraction_response()]))
         third.task_id = 'c' * 32; third.start = (5, 0); third.upper = 6
         try:
             await drive(service3, third)
@@ -83,14 +81,13 @@ def test_abandoned_partial_source_becomes_real_gap_instead_of_stale_partial(arch
     from naiyue_test_agent.application.memory.memory_job_runner import drive
     async def scenario():
         save(archive, [HumanMessage(id='long', content='visible source ' * 100)])
-        service1, first, _ = fixture(archive, tmp_path, StreamingToolModel(replies=[response()]),
-            max_input_tokens=1100+count_tokens_approximately([SystemMessage(
-                content=json.dumps(ExtractionResult.model_json_schema(),ensure_ascii=False))]), read_chunk_chars=20, max_batches=1)
+        service1, first, _ = fixture(archive, tmp_path, MemoryToolModel(replies=[extraction_response()]),
+            batch_read_chars=1024, batch_overlap_chars=0, read_chunk_chars=20, max_batches=1)
         await drive(service1, first)
         assert first.result_status == 'partial' and first.start[0] == 1 and first.start[1] > 0
         offset = first.start[1]
         save(archive, [HumanMessage(id='later', content='after skipped tail')])
-        service2, second, _ = fixture(archive, tmp_path, StreamingToolModel(replies=[response()]))
+        service2, second, _ = fixture(archive, tmp_path, MemoryToolModel(replies=[extraction_response()]))
         second.task_id = 'b' * 32; second.start = (2, 0); second.upper = 2
         try:
             await drive(service2, second)
@@ -108,7 +105,7 @@ def test_many_omission_notes_remain_bounded_with_explicit_truncation(archive, tm
     async def scenario():
         save(archive, [*[HumanMessage(id=f's{i}', content='password = SYNTHETIC_NOT_A_CREDENTIAL')
             for i in range(700)], HumanMessage(id='safe', content='safe final source')])
-        service, job, _ = fixture(archive, tmp_path, StreamingToolModel(replies=[response()]), max_batches=10, batch_max_messages=1024)
+        service, job, _ = fixture(archive, tmp_path, MemoryToolModel(replies=[extraction_response()]), max_batches=10, batch_max_messages=1024)
         job.upper = 701
         try:
             await drive(service, job)
@@ -125,7 +122,7 @@ def test_only_slot_owner_is_running_and_pending_root_wait_is_starting(archive, t
     from naiyue_test_agent.application.memory.memory_job_runner import drive
     async def scenario():
         save(archive, [HumanMessage(id='human', content='visible')])
-        model = StreamingToolModel(replies=[response()], entered=asyncio.Event(), release=asyncio.Event())
+        model = MemoryToolModel(replies=[extraction_response()], entered=asyncio.Event(), release=asyncio.Event())
         service, job, _ = fixture(archive, tmp_path, model)
         job.pending_runs.add(('session', 'next-root'))
         await service._slots.acquire()
@@ -160,7 +157,7 @@ def test_extraction_does_not_load_old_page_bodies(archive,tmp_path,monkeypatch,d
     async def scenario():
         archive.memory.prepare_wiki(now=time.time())
         save(archive,[HumanMessage(id='human',content='使用.venv',additional_kwargs={'naiyue_human_input':True})],occurred_at=time.time())
-        model=StreamingToolModel(replies=[response()])
+        model=MemoryToolModel(replies=[extraction_response()])
         service,job,_=fixture(archive,tmp_path,model)
         workspace=archive.sessions.get('session')['project_id']
         page=WikiWriter.new_page('working_agreements','旧规则','')
@@ -185,10 +182,10 @@ def test_rewrite_after_previous_overview_read_cannot_revalidate_old_summary(arch
     from naiyue_test_agent.application.memory import memory_job_runner
     async def scenario():
         save(archive, [HumanMessage(id='old', content='old saved work')])
-        first_service, first, _ = fixture(archive, tmp_path, StreamingToolModel(replies=[response()]))
+        first_service, first, _ = fixture(archive, tmp_path, MemoryToolModel(replies=[extraction_response()]))
         await memory_job_runner.drive(first_service, first)
         save(archive, [HumanMessage(id='new', content='new work')])
-        model = StreamingToolModel(replies=[response()])
+        model = MemoryToolModel(replies=[extraction_response()])
         second_service, second, _ = fixture(archive, tmp_path, model)
         second.task_id = 'b' * 32; second.start = (2, 0); second.upper = 2
         original, calls = memory_job_runner.build_batch, []
@@ -213,7 +210,7 @@ def test_read_overview_filters_old_wiki_task_notes_but_preserves_source_gaps(arc
 
     async def scenario():
         save(archive, [HumanMessage(id='msg', content='saved history')])
-        service, job, _ = fixture(archive, tmp_path, StreamingToolModel(replies=[response()]))
+        service, job, _ = fixture(archive, tmp_path, MemoryToolModel(replies=[extraction_response()]))
         try:
             await drive(service, job)
             notes = ['memory_proposal_limit', 'wiki_commit_failed', 'wiki_organization_failed', 'sensitive:1']

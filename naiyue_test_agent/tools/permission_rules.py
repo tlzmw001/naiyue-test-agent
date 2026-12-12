@@ -99,10 +99,13 @@ def validate_permission_rules(settings, specs):
                 from .memory_actions import is_memory_action_spec, memory_action_contract
                 from .memory import MemoryInput
                 schema = MemoryInput if is_memory_action_spec(spec) else spec.input_schema
-                if memory_action_contract(spec)=='memory_actions_v2':
+                if memory_action_contract(spec) in ('memory_actions_v2', 'memory_actions_v3'):
                     from typing import get_args, Union
                     branches=get_args(spec.input_schema.model_fields['request'].annotation)
                     fields=[b.model_fields[name] for b in branches if name in b.model_fields]
+                    if not fields and name in ('memory_id', 'expected_version'):
+                        from .memory_wiki_actions import MessageTarget
+                        fields = [MessageTarget.model_fields[name]]
                     if not fields:raise ValueError('Permission rule refers to an unknown public argument')
                     types=tuple(Annotated[f.annotation,*f.metadata] if f.metadata else f.annotation for f in fields)
                     annotation=Union[types]
@@ -142,15 +145,20 @@ def match_rules(rules, subject, *, deny):
     contract = subject.get('argument_contract')
     if contract is not None:
         from .permissions import PermissionMechanismError
-        if contract not in ('memory_actions_v1','memory_actions_v2') or subject.get('tool_name')!='memory':
+        if contract not in ('memory_actions_v1','memory_actions_v2','memory_actions_v3') or subject.get('tool_name')!='memory':
             raise PermissionMechanismError('Invalid memory argument contract')
         from .memory_actions import compile_memory_tool_request
         if contract=='memory_actions_v2':
             from .memory_wiki_actions import compile_wiki_request
             compile_memory_tool_request=compile_wiki_request
+        if contract == 'memory_actions_v3':
+            from .memory_wiki_actions import compile_wiki_tool_request
+            compile_memory_tool_request = compile_wiki_tool_request
         try:args=compile_memory_tool_request(args)
         except (ValueError,TypeError) as error:
             raise PermissionMechanismError('Invalid memory argument contract') from error
+        if contract == 'memory_actions_v3' and isinstance(args.get('target'), dict):
+            args.update(args['target'])
     for rule in rules:
         if rule.tool not in ('*', subject['tool_name']):
             continue

@@ -84,10 +84,10 @@ class MemoryInput(BaseModel):
 
 
 def create_memory_tool():
-    from .memory_wiki_actions import DESCRIPTION, WikiMemoryToolInput, compile_wiki_request
+    from .memory_wiki_actions import DESCRIPTION, WikiMemoryReferenceInput, compile_wiki_tool_request
 
-    contract = 'memory_actions_v2'
-    public, execution = build_tool_schemas('MemoryToolInput', WikiMemoryToolInput)
+    contract = 'memory_actions_v3'
+    public, execution = build_tool_schemas('MemoryToolInput', WikiMemoryReferenceInput)
 
     async def execute(runtime: ToolRuntime[RuntimeContext], **arguments):
         request = public.model_validate(arguments).model_dump(mode='json')
@@ -98,12 +98,14 @@ def create_memory_tool():
                 or permit.get('tool_name') != 'memory' or permit['subject'].get('args') != request
                 or permit['subject'].get('argument_contract') != contract):
             raise PermissionMechanismError('Memory query does not match its execution permit')
-        request = compile_wiki_request(request)
+        request = compile_wiki_tool_request(request)
         port = runtime.context.scope.capabilities.memory
         if not callable(port):
             raise ToolException('memory_unavailable: persistent memory is unavailable.')
         result = await port(scope=runtime.context.scope,
             request=request, argument_contract=contract,
+            **({'source_user': permit['subject'].get('source_user')}
+               if 'current_user' in request.get('source_refs', []) else {}),
             **({'tool_call_id':runtime.tool_call_id} if request['action'] in ('refresh_overview','organize') else {}))
         return json.dumps(result, ensure_ascii=False)
 
@@ -127,6 +129,8 @@ def create_memory_tool():
                 hint = reasons[reason]
             elif path[:3] == ('request', 'record', 'destination'):
                 hint = 'Supply destination with page_id and expected_page_version, or new_page with topic, title and description.'
+            elif 'source_refs' in path:
+                hint = 'Use source_refs containing current_user or message references returned by history read/search.'
             elif issue['type'] == 'missing' and path:
                 hint = (f'Supply {path[-1]} from the latest read of the target.' if path[-1] == 'expected_version'
                         else f'Supply the required field {path[-1]}.')

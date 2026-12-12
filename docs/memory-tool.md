@@ -6,15 +6,19 @@
 
 v2 的 `list_topics → list_pages → read_page` 提供主题导航和按需分页；显式 `list/search/read` 保留词法辅助及来源/历史读取。单次完整返回默认≤2000估算token且≤16KiB；跟随next_cursor读完，失效游标重新读取。读取不续期。
 
-v2 `record` 指定destination（已有page_id/expected_page_version，或new_page的topic/title/description）。`update` 指定change：supplement仅补证、confirm完整重新确认、replace加新proposal；前两者不接收新正文。个人范围用scope_source_indexes关联本次来源的位置，代码核验真实用户与出处，模型负责语义支持判断。个人记忆沿用现有工具权限，不增加专用用户确认步骤。补证保留期限，完整新确认/替换采用当前TTL并保留原明确截止条件；disable/forget沿用权限与期望版本检查。必要保存失败不重试，不把失败提议降级保存。
+模型侧写入使用 `source_refs`。引用当前轮的真实用户输入时填写 `["current_user"]`，引用已归档消息时使用 `history.read/search` 返回的 `source_ref`。个人记忆要求引用真实用户消息。程序认定来源身份，模型审查原话是否支持个人范围。
 
-v2 `organize` 只受理指定范围1..8个既有页，`refresh_overview`受理历史整理；accepted/task_id不是保存成功。Wiki后台A/B沿同一任务执行：A提出并独立保存概览，B按需读完目录/页面后成组提交；organize直接进入B，只改指定既有页或新建同级页。受限读取每次≤2000估算token，材料不足/失败不重试，不回退直接保存提议。后台自动登记仍使用已配置的轮数或字数阈值。完整入口见[Spec143BO-S2](specs/143bo-02-wiki-tools-and-scope.md)，后台流程与限制见[Spec143BO-S3](specs/143bo-03-background-consolidation.md)。
+`record` 的 `destination` 使用现有页面 ID 和版本，或填写新页面信息。 `update`、`disable` 和 `forget` 的 `target` 包含最近一次读取返回的 `memory_id` 和 `expected_version`。 `update.change.mode` 可以选择 `supplement` 补证、`confirm` 完整确认、或 `replace` 改写。来源失效时重新执行 history 读取，版本冲突时重新读取写入目标。既有 v2 应用调用和旧格式记忆来源继续可用。
 
-当前工具入口为 `{request: {action, ...}}`，各动作仅接受自己的字段；旧顶层 action 调用安全拒绝。能力端口收到按 Wiki v2 编译的当前请求。
+`organize(page_ids)` 受理指定范围内的一到八个既有页的维护任务。`refresh_overview` 受理有会话消息输入的整理任务。工具返回 accepted 和 task_id 后，可用任务结果查看实际保存数量。后台自动触发沿用轮数和正文字符阈值。
+
+前台工具使用 `{request: {action, ...}}`。自动整理和 `refresh_overview` 先由 A 按消息编号提炼，再由 B 按范围和大主题独立审核。B 可连续读多个小页，提交新增、更新或停用。A 与每个 B 的模型调用上限默认各为 10，可用 `[memory].max_model_calls` 配置。当前自动入口使用原生工具往返。参数、超限和版本处理见 [S8 实现合同](specs/143bo-08-background-memory-agents.md)。
 
 合并范围的读取会分别检查项目与个人权限，只打开获准的库。关联页标题也必须通过目标范围的读页权限。
 
 ## 上下文预算与历史目录
+
+自动整理的每次模型请求按所选记忆模型的窗口估算，包含工具定义、原材料和本组工具回执。省略 `memory.max_output_tokens` 时跟随模型的输出额度，`memory.max_input_tokens` 可继续收紧输入。设置了旧示例中的固定数值时，它们仍作为显式限制生效。B 的整页结果放不下时结束当前组，其他主题仍可继续。只有显式填写 `memory.comparison_material_bytes` 才额外限制每组已交付的读取字节数。
 
 Wiki每轮只注入主题入口，`memory.wiki_navigation_tokens`默认2000；其他会话目录使用独立`memory.session_directory_tokens`默认2000，首次真实尝试后不重复注入，预览不消耗。关闭memory不关闭history目录，两个预算为0关闭自动材料而不关闭显式工具。`tools.history.max_output_tokens`默认2000，完整JSON与16384字节预算同时约束；普通读取的概览为短预览，完整正文用`history {action:"read",session_id,overview_only:true}`及next_cursor。概览变化使旧游标失效；覆盖遗漏明细以数量/省略标记展示，数据库与任务诊断仍保留明细。
 
@@ -75,7 +79,16 @@ update、disable和forget使用查询返回的真实memory_id和expected_version
 
 ## 启动配置
 
-以下是默认值示意；不会自动修改实际settings.toml。配置启动读取。
+S8 的调用上限默认如下。配置在启动时读取。
+
+```toml
+[memory]
+max_model_calls = 10
+```
+
+在自动整理中，省略 `max_input_tokens` 和 `max_output_tokens` 时使用所选模型的窗口与输出额度。设定 `comparison_material_bytes` 可限制 B 每组累计交付的读取结果。现行完整参数见 [配置示例](examples/full/settings.full.toml) 与 [S8 预算合同](specs/143bo-08-background-memory-agents.md#8-调用预算错误和模型协议)。
+
+以下为历史配置记录。
 
 ```toml
 [memory]
@@ -84,6 +97,7 @@ auto_enabled = true
 trigger_turns = 8
 batch_max_messages = 128      # 单批消息/关系读取上限，1～1024。
 batch_read_chars = 65536      # 单批可见正文读取上限（含前文），1024～262144字符。
+tool_preview_chars = 2000    # 后台单条工具正文预览上限。
 batch_overlap_chars = 600     # 同交互辅助前文，0～8192且不超过读取上限的四分之一。
 trigger_chars = 20000
 # model_id = "已存在的模型ID" # 省略时冻结登记时的会话模型；不创建额外模型。
@@ -129,7 +143,9 @@ default_limit必须<=max_limit<=candidate_limit，max_limit最大50；max_output
 
 memory字段可解析但校验非法或model_id不存在时安全诊断并禁用本模块，普通Agent/history仍可运行；全局TOML语法/权限失败仍沿原启动失败规则；不输出完整配置或敏感正文。enabled=false关闭整个模块；auto_enabled=false只关闭自动整理，保留显式整理和查询。修改配置后重启，现有会话可沿工具选择启停memory。
 
-## 概览与后台整理
+## 历史实现中的概览与后台整理
+
+以下段落保留早期评测和协议背景。自动整理的当前请求与工具合同以 [S8](specs/143bo-08-background-memory-agents.md) 为准。
 
 ```json
 {"request":{"action":"refresh_overview"}}

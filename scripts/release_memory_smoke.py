@@ -38,7 +38,7 @@ async def memory_scenario(root, Model):
     else:
         from release_application import open_smoke_host
     from naiyue_test_agent.storage.memory_sql.memory_overview_store import overview
-    from naiyue_test_agent.model_access import ModelCatalog
+    from naiyue_test_agent.model_access import MODEL_LIMITS_METADATA_KEY, ModelCatalog
     from naiyue_test_agent.settings import AppSettings
     from naiyue_test_agent.tools.memory import create_memory_tool
     from naiyue_test_agent.tools.history import create_history_tool
@@ -54,18 +54,21 @@ async def memory_scenario(root, Model):
     location = prepare_workspace(workspace, data_dir=directory / 'data', database_path=database)
     generated = dict(overview=dict(goal='Installed memory acceptance', progress='Saved preference',
         blockers='', next_step='Use the saved test runner'), proposals=[dict(scope='personal',
-        topic='working_agreements',scope_evidence_ids=['E1'],title='Test runner', body=PREFERENCE, subject='test runner', matter='test runner',
-            basis='user_declaration', intent='activate', reason='Explicit persistent user preference',
-        sources=[dict(evidence_id='E1')])])
+        topic='working_agreements', title='Test runner', body=PREFERENCE,
+        basis='user_declaration', reason='Explicit persistent user preference', evidence_ids=['E1'])])
     parent = Model(replies=[AIMessage(content='', tool_calls=[dict(name='memory',
         args={'request': dict(action='refresh_overview')}, id='installed-refresh')]),
         AIMessage(content='Request accepted'), AIMessage(content='Preference recalled')])
-    organization_read=dict(result=dict(step='read',requests=[dict(action='list_pages')]))
-    organization_finish=dict(result=dict(step='finish',decisions=[dict(relation='add',proposal_ids=['P1'],destination='N1')],
-        page_changes=[dict(ref='N1',topic='working_agreements',title='Test runner',description='')]))
-    worker = Model(replies=[AIMessage(content=json.dumps(value),
-        usage_metadata=dict(input_tokens=31,output_tokens=13,total_tokens=44))
-        for value in (generated,organization_read,organization_finish)])
+    stages = [
+        ('submit_extraction', generated),
+        ('memory', dict(action='list_pages')),
+        ('submit_changes', dict(changes=[dict(action='ADD', p='P1', page={'new_title': 'Test runner'})])),
+    ]
+    worker = Model(metadata={MODEL_LIMITS_METADATA_KEY: {
+        'context_window_tokens': 128000, 'max_output_tokens': 16384}},
+        replies=[AIMessage(content='', tool_calls=[dict(name=name, args=args, id=f'memory-{index}')],
+            usage_metadata=dict(input_tokens=31, output_tokens=13, total_tokens=44))
+            for index, (name, args) in enumerate(stages)])
 
     @asynccontextmanager
     async def opened():

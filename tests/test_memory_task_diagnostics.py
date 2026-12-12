@@ -2,24 +2,23 @@
 
 import asyncio
 import json
-from memory_wiki_helpers import scripted_replies as staged_replies,proposed as worker_proposal
 import logging
 import time
 import subprocess
 import sys
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-from langchain_core.messages.utils import count_tokens_approximately
-from naiyue_test_agent.application.memory.memory_wiki_protocol import WikiExtractionResult as ExtractionResult
+from langchain_core.messages import AIMessage, HumanMessage
 
 from memory_comparison_helpers import compile_request
 from naiyue_test_agent.application.memory.memory_job_runner import drive
 from naiyue_test_agent.contracts.memory import MemoryReadError
-from test_async_application import StreamingToolModel
+from test_async_application import call
+from test_memory_background_agents import PROPOSAL
+from test_memory_jobs import MemoryToolModel, extraction_response
 from test_memory_batches import archive, save, evidence_batch
 from test_memory_flat_contract import flat, source, old
-from test_memory_job_runner import fixture, response
+from test_memory_job_runner import fixture
 
 
 @pytest.mark.parametrize('item,sources,related,reason', [
@@ -60,25 +59,26 @@ def test_worker_logs_correlated_safe_failure_and_terminal_counts(archive, tmp_pa
         elif mode == 'format_partial':
             text = '使用 `PRIVATE_MODEL_TEXT`\n跑测试'
         save(archive, [HumanMessage(id='human', content=text, additional_kwargs={'naiyue_human_input': True})],occurred_at=time.time()-1)
-        replies = [response([])]
+        replies = [extraction_response()]
         changes = {}
-        if mode == 'partial':
-            replies = [response([worker_proposal(sources=[dict(evidence_id='PRIVATE_MODEL_TEXT')])])]
-        elif mode == 'format_partial':
-            replies = [response([worker_proposal(sources=[dict(evidence_id='E999')])])]
+        if mode in ('partial', 'format_partial'):
+            evidence_id = 'PRIVATE_MODEL_TEXT' if mode == 'partial' else 'E999'
+            replies = [extraction_response(proposals=[dict(PROPOSAL, evidence_ids=[evidence_id])])]
+            changes['max_model_calls'] = 1
         elif mode == 'model_output':
-            replies = [AIMessage(content='{PRIVATE_MODEL_TEXT')]
+            replies = [AIMessage(content='{PRIVATE_MODEL_TEXT', response_metadata={'finish_reason':'length'})]
         elif mode in ('permission', 'overview'):
-            replies = [response([worker_proposal()])]
+            replies = [extraction_response(proposals=[PROPOSAL]), call('memory', {'action':'list_pages'}, 'list')]
+            if mode == 'overview':
+                replies.append(call('submit_changes', {'changes':[dict(action='ADD',p='P1',page={'new_title':'规则'})]}, 'write'))
         elif mode == 'batch_limit':
-            changes = dict(max_input_tokens=1400+count_tokens_approximately([SystemMessage(
-                content=json.dumps(ExtractionResult.model_json_schema(),ensure_ascii=False))]), read_chunk_chars=20, max_batches=1)
-        service, job, _ = fixture(archive, tmp_path, StreamingToolModel(replies=staged_replies(replies)), **changes)
+            changes = dict(max_input_tokens=3000, batch_overlap_chars=0, batch_read_chars=1024, max_batches=1)
+        service, job, _ = fixture(archive, tmp_path, MemoryToolModel(replies=replies), **changes)
         if mode == 'permission':service.allowed = lambda request: False
         if mode == 'stopped':job.control.request()
         if mode == 'timeout':job.deadline = 0
         if mode == 'overview':
-            def reject_overview(**kwargs):raise MemoryReadError('memory_source_changed')
+            def reject_overview(**kwargs):raise MemoryReadError('memory_overview_save_error')
             monkeypatch.setattr(service.storage.memory, 'save_overview', reject_overview)
         try:
             await drive(service, job)
@@ -93,16 +93,15 @@ def test_worker_logs_correlated_safe_failure_and_terminal_counts(archive, tmp_pa
             assert 'PRIVATE_MODEL_TEXT' not in caplog.text and text not in caplog.text
             if mode in ('partial', 'format_partial', 'permission'):
                 assert (job.result_status, job.overview_saved, job.saved, job.failed) == ('partial', 1, 0, 1)
-                diagnostic='memory_wiki_organization_failed ' if mode=='permission' else 'memory_wiki_proposal_failed '
+                diagnostic='memory_wiki_organization_failed ' if mode=='permission' else 'memory_extraction_incomplete '
                 failure=next(r for r in records if r.startswith(diagnostic))
                 assert f'task_id={job.task_id}' in failure and 'batch=1' in failure
-                assert ('proposal_index=0' if mode=='permission' else 'proposal_index=1') in failure
-                assert ('stage=wiki_read' if mode=='permission' else 'stage=wiki_bind') in failure
+                assert ('stage=wiki_comparison' if mode=='permission' else 'stage=extract') in failure
                 if mode == 'permission':
                     assert 'reason=memory_permission_denied' in failure
                     assert 'quote_format_match=' not in failure
                 else:
-                    assert 'detail=evidence_id_missing' in failure
+                    assert 'reason=memory_extraction_incomplete' in failure
                     assert 'quote_format_match=' not in failure
             elif mode == 'completed':
                 assert job.result_status == 'completed' and job.saved == 0 and job.failed == 0
@@ -115,13 +114,14 @@ def test_worker_logs_correlated_safe_failure_and_terminal_counts(archive, tmp_pa
                 assert job.result_status == 'failed' and job.termination == 'timeout'
                 assert job.saved == job.overview_saved == 0 and job.failed == 1
             elif mode == 'overview':
+                assert 'overview' not in json.loads(job.model.seen[1][1].content)
                 assert (job.result_status, job.overview_saved, job.saved, job.failed) == ('partial', 0, 1, 1)
                 failure = next(r for r in records if r.startswith('memory_overview_save_failed '))
-                assert 'stage=overview_save' in failure and 'reason=memory_source_changed' in failure
+                assert 'stage=overview_save' in failure and 'reason=memory_overview_save_error' in failure
             else:
                 assert job.result_status == 'failed' and job.saved == job.overview_saved == 0
                 failure = next(r for r in records if r.startswith('memory_batch_failed '))
-                assert 'stage=model_output' in failure and 'reason=memory_result_invalid' in failure
+                assert 'stage=extract' in failure and 'reason=memory_model_output_truncated' in failure
         finally:
             service.memory.close()
     asyncio.run(scenario())
@@ -156,7 +156,7 @@ def test_log_sink_failure_does_not_change_partial_result(archive, tmp_path, monk
     monkeypatch.setattr(runner.logger, 'info', broken)
     async def scenario():
         save(archive, [HumanMessage(id='human', content='使用.venv')])
-        service, job, _ = fixture(archive, tmp_path, StreamingToolModel(replies=staged_replies([response([{'invalid': True}])])))
+        service, job, _ = fixture(archive, tmp_path, MemoryToolModel(replies=[extraction_response(proposals=[{'invalid': True}])]), max_model_calls=1)
         try:
             await drive(service, job)
             assert (job.result_status, job.overview_saved, job.saved, job.failed) == ('partial', 1, 0, 1)

@@ -22,7 +22,8 @@ class CloudResultsPort(Protocol):
 
 class MemoryQuery(Protocol):
     async def __call__(self, *, scope: 'RunScope', request: dict,
-                       tool_call_id: str | None = None) -> dict: ...
+                       tool_call_id: str | None = None, argument_contract: str = 'memory_actions_v2',
+                       source_user: dict | None = None) -> dict: ...
 
 
 class InvokeSubagent(Protocol):

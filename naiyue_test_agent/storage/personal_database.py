@@ -49,7 +49,7 @@ def initialize_personal(database, settings):
             memory_time_schema.upgrade(connection)
             connection.execute('PRAGMA user_version=4')
             connection.execute(f'PRAGMA application_id={APPLICATION_ID}')
-        elif version not in (1,2,3,4,5) or application != APPLICATION_ID:
+        elif version not in (1,2,3,4,5,6) or application != APPLICATION_ID:
             raise ValueError('memory_invalid_format')
         elif version in (1,2,3):
             from naiyue_test_agent.storage.memory_sql.memory_personal_upgrade import backup_format
@@ -60,8 +60,9 @@ def initialize_personal(database, settings):
             if version<3:memory_evidence_schema.upgrade(connection)
             memory_time_schema.upgrade(connection)
             connection.execute('PRAGMA user_version=4')
-        if connection.execute('PRAGMA user_version').fetchone()[0]==5:
+        version = connection.execute('PRAGMA user_version').fetchone()[0]
+        if version in (5, 6):
             from .memory_sql.memory_wiki_schema import check
-            check(connection)
+            check(connection, format_version=version)
         else:memory_schema.check(connection)
     connection.execute('PRAGMA synchronous=FULL')

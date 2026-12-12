@@ -95,31 +95,37 @@ def test_personal_still_requires_bound_user_scope_proof(ids, user_origin, accept
             bind_extraction(raw, batch, 1)
 
 
-@pytest.mark.parametrize(('changes', 'detail'), [
-    ({'topic': 'PRIVATE_VALUE'}, 'fields_invalid'),
-    ({'sources': [{'evidence_id': 'E1'}, {'evidence_id': 'E404'}]}, 'evidence_id_missing'),
-    ({'scope': 'personal'}, 'scope_evidence_required'),
-    ({'scope': 'personal', 'scope_evidence_ids': ['E404']}, 'scope_evidence_not_bound'),
+@pytest.mark.parametrize(('changes', 'field'), [
+    ({'topic': 'PRIVATE_VALUE'}, 'topic'),
+    ({'evidence_ids': ['E1', 'E404']}, 'evidence_ids'),
+    ({'scope': 'personal', 'evidence_ids': ['E404']}, 'evidence_ids'),
 ])
 def test_wiki_binding_failure_preserves_independent_memory_and_reports_safe_reason(
-        archive, tmp_path, caplog, changes, detail):
+        archive, tmp_path, caplog, changes, field):
     import asyncio
-    from memory_wiki_helpers import proposed
+    from langchain_core.messages import HumanMessage
     from naiyue_test_agent.application.memory.memory_job_runner import drive
-    from test_memory_proposal_comparison import _wiki_add, _wiki_extract, _wiki_worker_case
-    from test_memory_wiki_worker import finish
+    from test_async_application import call
+    from test_memory_background_agents import PROPOSAL
+    from test_memory_batches import save
+    from test_memory_job_runner import fixture
+    from test_memory_jobs import MemoryToolModel, extraction_response
 
     async def run():
-        directory, good = _wiki_add()
-        value = json.loads(good.content)['result']
-        value['decisions'][0]['proposal_ids'] = ['P2']
-        replies = [_wiki_extract(proposals=[proposed(**changes), proposed()]), directory,
-                   finish(decisions=value['decisions'], page_changes=value['page_changes'])]
-        service, job, _ = _wiki_worker_case(archive, tmp_path, replies)
+        import time
+        archive.memory.prepare_wiki(now=time.time())
+        save(archive, [HumanMessage(id='user', content='以后使用.venv',
+                                    additional_kwargs={'naiyue_human_input': True})], occurred_at=time.time()-1)
+        proposals = [dict(PROPOSAL, **changes), PROPOSAL]
+        model = MemoryToolModel(replies=[
+            extraction_response(proposals=proposals), extraction_response(proposals=proposals),
+            call('memory', {'action':'list_pages'}, 'directory'),
+            call('submit_changes', {'changes':[dict(action='ADD',p='P2',page={'new_title':'回归'})]}, 'submit')])
+        service, job, _ = fixture(archive, tmp_path, model, max_model_calls=2)
         try:
             await drive(service, job)
             assert (job.overview_saved, job.saved, job.failed) == (1, 1, 1)
-            assert f'detail={detail}' in caplog.text
+            assert json.loads(model.seen[1][-1].content)['fields'] == [f'proposals[0].{field}']
             assert 'PRIVATE_VALUE' not in caplog.text and 'E404' not in caplog.text
         finally:
             service.memory.close()
@@ -128,28 +134,33 @@ def test_wiki_binding_failure_preserves_independent_memory_and_reports_safe_reas
 
 def test_extraction_uses_configured_limits_and_preserves_overview_on_proposal_overflow(archive, tmp_path, caplog):
     import asyncio
-    from memory_wiki_helpers import proposed
+    from langchain_core.messages import HumanMessage
     from naiyue_test_agent.application.memory.memory_job_runner import drive
-    from naiyue_test_agent.memory_settings import MemorySettings
-    from test_memory_proposal_comparison import _wiki_extract, _wiki_worker_case
+    from test_memory_background_agents import PROPOSAL
+    from test_memory_batches import save
+    from test_memory_job_runner import fixture
+    from test_memory_jobs import MemoryToolModel, extraction_response
 
     async def run():
-        service, job, _ = _wiki_worker_case(archive, tmp_path, [_wiki_extract(proposals=[proposed()])])
-        service.settings = service.memory.settings = MemorySettings(max_proposals=0, overview_chars=600)
+        from naiyue_test_agent.application.memory.memory_extraction_agent import Extraction
+        save(archive, [HumanMessage(id='user', content='以后使用.venv')])
+        model = MemoryToolModel(replies=[extraction_response(proposals=[PROPOSAL])])
+        service, job, _ = fixture(archive, tmp_path, model, max_proposals=0, overview_chars=600, max_model_calls=1)
         try:
+            extraction = Extraction(job, service.settings)
+            props = extraction.tool_specs[0]['function']['parameters']['properties']
+            assert props['proposals']['maxItems'] == 0
             await drive(service, job)
-            prompt = job.model.seen[0][0].content
-            assert '<=600 total chars; proposals <=0.' in prompt
-            assert '"maxItems": 0' in prompt
+            assert 'Overview limit: 600 characters' in model.seen[0][0].content
             assert (job.overview_saved, job.saved, job.failed) == (1, 0, 1)
-            assert job.skipped == ['memory_proposal_limit']
+            assert job.skipped == ['memory_extraction_incomplete']
             stored = archive.database.connection.execute(
                 'SELECT skipped_json FROM naiyue_memory_overviews WHERE session_id=?', (job.target_session_id,)
             ).fetchone()
             assert json.loads(stored[0]) == []
             assert archive.memory.overview(job.target_session_id)['coverage']['skipped'] == []
-            assert 'reason=memory_proposal_limit' in caplog.text
-            assert len(job.model.seen) == 1
+            assert 'reason=memory_extraction_incomplete' in caplog.text
+            assert len(model.seen) == 1
         finally:
             service.memory.close()
     asyncio.run(run())

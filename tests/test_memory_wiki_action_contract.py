@@ -51,7 +51,7 @@ def test_permission_v2_projection_and_v1_mismatch_rejection():
     with pytest.raises(PermissionMechanismError):match_rules([rule],dict(subject,argument_contract='memory_actions_v1'),deny=True)
 
 
-def test_v2_registers_one_memory_tool_and_validates_permission_rules():
+def test_v3_registers_one_memory_tool_and_validates_permission_rules():
     from naiyue_test_agent.tools.memory import create_memory_tool
     from naiyue_test_agent.tools.memory_actions import memory_action_contract
     from naiyue_test_agent.tools.permission_rules import PermissionRule, PermissionSettings, validate_permission_rules
@@ -60,7 +60,7 @@ def test_v2_registers_one_memory_tool_and_validates_permission_rules():
     from langchain_anthropic.chat_models import convert_to_anthropic_tool
     spec=create_memory_tool();registry=ToolRegistry();registry.register(spec)
     assert registry.get('memory') is spec
-    assert spec.tool.name=='memory' and memory_action_contract(spec)=='memory_actions_v2'
+    assert spec.tool.name=='memory' and memory_action_contract(spec)=='memory_actions_v3'
     validate_permission_rules(PermissionSettings(deny=[PermissionRule(tool='memory',args={'action':'organize','scope':'personal'})]),[spec])
     with pytest.raises(ValueError):
         validate_permission_rules(PermissionSettings(deny=[PermissionRule(tool='memory',args={'kind':'convention'})]),[spec])
@@ -70,7 +70,7 @@ def test_v2_registers_one_memory_tool_and_validates_permission_rules():
         assert 'runtime' not in schema['properties']
 
 
-def test_v2_runtime_preparation_binds_contract_and_applies_deny():
+def test_v3_runtime_preparation_binds_contract_and_applies_deny():
     import asyncio
     from naiyue_test_agent.tools.memory import create_memory_tool
     from naiyue_test_agent.tools.permission_rules import PermissionRule,PermissionSettings
@@ -81,7 +81,7 @@ def test_v2_runtime_preparation_binds_contract_and_applies_deny():
         return await prepare_permission_call(dict(id='call',name='memory',args={'request':{'action':'list_topics'}}),
             create_memory_tool(),typed_context(identity=RunIdentity(session_id='s')),settings,[])
     result=asyncio.run(scenario())
-    assert result['subject']['argument_contract']=='memory_actions_v2'
+    assert result['subject']['argument_contract']=='memory_actions_v3'
     assert result['decision']=='deny'
 
 

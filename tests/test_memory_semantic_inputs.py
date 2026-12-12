@@ -74,7 +74,9 @@ def inputs(tmp_path):
 
 def prepared(inputs):
     service,job,*_=inputs
-    batch,messages,_,_,_=asyncio.run(_prepare(service,job,job.upper))
+    from naiyue_test_agent.application.memory.memory_extraction_agent import Extraction
+    stage = Extraction(job, service.settings)
+    batch,messages,_,_=asyncio.run(_prepare(service,job,job.upper,stage))
     assert job.model.i==0
     return batch,messages,json.loads(messages[-1].content)
 
@@ -222,11 +224,12 @@ def test_partial_directory_cannot_authorize_new_destination(inputs):
 def test_extraction_budget_is_independent_of_old_memory_material(inputs):
     service,job,own,*_=inputs
     first,messages,_=prepared(inputs)
-    cap=count_tokens_approximately(messages)+32
+    from naiyue_test_agent.application.memory.memory_extraction_agent import Extraction
+    cap = max(512, Extraction(job, service.settings).measure(messages)[0] + 32)
     with service.storage.database.connection:
         service.storage.database.connection.execute('UPDATE naiyue_memories SET body=? WHERE memory_id=?',('optional old body '*100,own['memory_id']))
     service.settings=service.memory.settings=MemorySettings(auto_enabled=False,max_input_tokens=cap)
     batch,messages,payload=prepared(inputs)
     assert 'related_memories' not in payload
     assert [u['message_id'] for u in batch['units']]==[u['message_id'] for u in first['units']]
-    assert count_tokens_approximately(messages)<=cap
+    assert Extraction(job, service.settings).measure(messages)[0] <= cap

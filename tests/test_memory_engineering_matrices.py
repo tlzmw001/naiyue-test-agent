@@ -8,9 +8,8 @@ def test_worker_matrix_uses_complete_split_and_real_side_effects(split):
     from scripts.memory_wiki_evaluation import load_suite
     from scripts.memory_wiki_runtime_evaluation import background_case
     from naiyue_test_agent.model_access import ModelCatalog
-    from test_async_application import StreamingToolModel
-    from test_memory_batches import result
-    import json
+    from test_memory_jobs import MemoryToolModel, extraction_response
+    from memory_wiki_helpers import extract
 
     async def run():
         cases = [row for row in load_suite()[0] if row['split'] == split]
@@ -18,15 +17,21 @@ def test_worker_matrix_uses_complete_split_and_real_side_effects(split):
         for case in cases:
             source = case['input']
             followup = bool(source['scenario'].get('followup') or source['scenario'].get('navigation_target'))
-            replies = [AIMessage(content=json.dumps(result()))]
+            replies = [extraction_response()]
+            if source['scenario']['failure_stage'] == 'B':
+                replies = [extract([dict(topic='working_agreements', title='验证命令',
+                    body=source['sources'][0]['text'], reason='用户给出项目约定',
+                    basis='user_declaration', evidence_ids=['E1'])])]
             if followup:
                 replies.append(AIMessage(content='独立答复'))
-            model = StreamingToolModel(replies=replies)
+            model = MemoryToolModel(replies=replies)
             observed = await background_case(case, ModelCatalog('A', {'A': model}), 'A')
             assert observed['case_id'] == case['case_id'] and not model.replies
             assert observed['status'] == 'completed', observed
             facts = observed['observations']
             assert facts['saved'] == 0 and facts['overview_saved'] == 1
+            if source['scenario']['failure_stage'] == 'B':
+                assert facts['failures'] == 1 and facts['result_status'] == 'partial'
             assert len(facts['memories']) == len(source['wiki']['memories'])
             assert len(model.seen) == (2 if followup else 1)
             if followup:

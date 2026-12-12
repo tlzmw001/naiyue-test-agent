@@ -187,7 +187,8 @@ def test_existing_deny_rules_block_nested_writes_in_all_modes(monkeypatch,tmp_pa
     async def scenario():
         settings=AppSettings.model_validate(dict(storage=dict(data_dir=str(tmp_path/'data')),
             permissions=dict(mode=mode,deny=[dict(tool='memory',args=dict(action='record',scope='workspace'))])))
-        model=StreamingToolModel(replies=[call('memory',{'request':record_args()}),AIMessage(content='denied')])
+        from test_memory_wiki_tools import reference_request
+        model=StreamingToolModel(replies=[call('memory',{'request':reference_request(record_args())}),AIMessage(content='denied')])
         async with opened(monkeypatch,tmp_path,model,settings=settings) as app:
             sid=await app.host.sessions.create_workspace('A',tmp_path)
             result=await app.host.runs.start(sid,[('user','以后测试使用.venv')])

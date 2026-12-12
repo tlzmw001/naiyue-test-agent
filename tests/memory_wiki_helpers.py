@@ -46,3 +46,33 @@ def scripted_replies(replies):
             decisions=[dict(relation='add',proposal_ids=[f'P{i}'],destination='N1') for i,_ in valid],
             page_changes=[dict(ref='N1',topic='working_agreements',title='测试规则',description='')])))))
     return result
+
+
+def extraction_proposal(proposal):
+    """Project shared Wiki seed data into the background extraction contract."""
+    keys = ('topic', 'scope', 'title', 'body', 'reason', 'basis', 'valid_until')
+    return {key: proposal[key] for key in keys if key in proposal} | {
+        'evidence_ids': [ref['evidence_id'] for ref in proposal['sources']]}
+
+
+def extract(proposals=(), **changes):
+    from test_async_application import call
+    from test_memory_batches import result
+
+    return call('submit_extraction', result(proposals=list(proposals)) | changes)
+
+
+def review_read(**args):
+    from test_async_application import call
+
+    return call('memory', args)
+
+
+def review_plan(*changes):
+    from test_async_application import call
+
+    return call('submit_changes', {'changes': list(changes)})
+
+
+def review_add(title, p='P1'):
+    return review_plan(dict(action='ADD', p=p, page={'new_title': title}))

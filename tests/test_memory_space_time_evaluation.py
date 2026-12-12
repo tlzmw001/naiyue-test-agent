@@ -1,4 +1,6 @@
 """S5 frozen labels reject unsafe or ambiguous evaluation contracts."""
+from memory_wiki_helpers import extract, extraction_proposal, review_read, review_add
+
 import copy
 import hashlib
 import json
@@ -69,21 +71,16 @@ def test_space_time_preflight_selects_eight_and_reserves_answer_call(tmp_path):
 
 def _background_with_followup(answer, *extra):
     import asyncio
-    from langchain_core.messages import AIMessage
     from naiyue_test_agent.model_access import ModelCatalog
     from scripts.memory_wiki_runtime_evaluation import background_case
     from test_memory_foreground_evaluation import wiki_case
-    from test_memory_batches import result
-    from test_async_application import StreamingToolModel
-    from test_memory_wiki_worker import finish, read
+    from test_memory_jobs import MemoryToolModel
     from memory_wiki_helpers import proposed
 
     case = wiki_case('W04')
-    model = StreamingToolModel(replies=[
-        AIMessage(content=json.dumps(result(proposals=[proposed(body='先运行相关回归，再汇报完成。')]))),
-        read(dict(action='list_pages')),
-        finish(decisions=[dict(relation='add', proposal_ids=['P1'], destination='N1')],
-               page_changes=[dict(ref='N1', topic='working_agreements', title='回归条件', description='')]),
+    model = MemoryToolModel(replies=[
+        extract([extraction_proposal(proposed(body='先运行相关回归，再汇报完成。'))]),
+        review_read(action='list_pages'), review_add('回归条件'),
         answer, *extra,
     ])
     return asyncio.run(background_case(case, ModelCatalog('A', {'A': model}), 'A')), model

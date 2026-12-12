@@ -1,7 +1,9 @@
 """Real evaluation must use the production worker and retain all case outcomes."""
 import asyncio,json
 from langchain_core.messages import AIMessage
-from test_async_application import StreamingToolModel
+from test_async_application import StreamingToolModel, call
+from test_memory_jobs import MemoryToolModel, extraction_response
+from test_memory_background_agents import PROPOSAL
 from test_memory_readonly import memory
 
 from naiyue_test_agent.model_access import ModelCatalog
@@ -11,7 +13,7 @@ def test_background_driver_uses_real_queue_without_labels():
     from scripts.memory_wiki_runtime_evaluation import background_case
     from scripts.memory_wiki_evaluation import load_suite
     case=next(c for c in load_suite()[0] if c['case_id']=='W01')
-    model=StreamingToolModel(replies=[AIMessage(content=json.dumps(dict(overview=dict(goal='检查',progress='完成',blockers='',next_step=''),proposals=[])))])
+    model=MemoryToolModel(replies=[extraction_response()])
     result=asyncio.run(background_case(case,ModelCatalog('A',{'A':model}),'A'))
     assert result['status']=='completed' and result['observations']['overview_saved']==1
     assert result['observations']['memories']==[]
@@ -23,7 +25,7 @@ def test_background_driver_prepares_real_old_sources():
     from scripts.memory_wiki_runtime_evaluation import background_case
     from scripts.memory_wiki_evaluation import load_suite
     case=next(c for c in load_suite()[0] if c['case_id']=='W07')
-    model=StreamingToolModel(replies=[AIMessage(content=json.dumps(dict(overview=dict(goal='检查',progress='完成',blockers='',next_step=''),proposals=[])))])
+    model=MemoryToolModel(replies=[extraction_response()])
     result=asyncio.run(background_case(case,ModelCatalog('A',{'A':model}),'A'))
     assert result['status']=='completed'
     assert result['observations']['overview_saved']==1 and len(result['observations']['memories'])==1
@@ -106,7 +108,8 @@ def test_foreground_driver_observes_real_write_and_independent_followup():
     case = deepcopy(next(c for c in load_suite()[0] if c['case_id'] == 'W04'))
     case['input']['scenario']['followup'] = '开始工作前要核对什么？'
     source, = case['input']['sources']
-    request = args(sources=[dict(current_user=True, quote=source['text'])])
+    from test_memory_wiki_tools import reference_request
+    request = reference_request(args())
     request['proposal']['body'] = '先跑相关回归，再汇报完成。'
     model = StreamingToolModel(replies=[
         call('memory', {'request': request}),
@@ -175,19 +178,12 @@ def test_background_run_followup_reads_saved_wiki_in_another_session():
     from copy import deepcopy
     from scripts.memory_wiki_runtime_evaluation import background_case
     from scripts.memory_wiki_evaluation import load_suite
-    from memory_wiki_helpers import proposed
-    from test_memory_batches import result
-    from test_async_application import call
-    from test_memory_wiki_worker import finish, read
-
     case = deepcopy(next(c for c in load_suite()[0] if c['case_id'] == 'W04'))
     case['input']['scenario']['followup'] = '报告完成前要做什么？'
-    model = StreamingToolModel(replies=[
-        AIMessage(content=json.dumps(result(proposals=[
-            proposed(body='报告完成前应先执行相关回归。')]))),
-        read(dict(action='list_pages')),
-        finish(decisions=[dict(relation='add', proposal_ids=['P1'], destination='N1')],
-               page_changes=[dict(ref='N1', topic='working_agreements', title='回归约定', description='')]),
+    model = MemoryToolModel(replies=[
+        extraction_response(proposals=[dict(PROPOSAL, body='报告完成前应先执行相关回归。')]),
+        call('memory', {'action':'list_pages'}, 'directory'),
+        call('submit_changes', {'changes':[dict(action='ADD',p='P1',page={'new_title':'回归约定'})]}, 'submit'),
         call('memory', {'request': dict(action='search', scope='workspace', query='相关回归')}),
         AIMessage(content='先执行相关回归。'),
     ])
@@ -199,3 +195,65 @@ def test_background_run_followup_reads_saved_wiki_in_another_session():
     proof, = observed['followup']['tool_feedback']
     assert json.loads(proof['content'])['items'][0]['memory_id'] == observed['memories'][0]['memory_id']
     assert len(model.seen) == 5 and not model.replies
+
+
+def test_s7_long_log_reaches_production_ab_with_frozen_evidence_and_attributed_usage():
+    from scripts.memory_wiki_runtime_evaluation import Observation, background_case
+    from scripts.memory_wiki_evaluation import S7_SPLIT, plan, selected_cases
+
+    case = selected_cases(S7_SPLIT)[0]
+    assert len(case['input']['sources'][1]['text']) > 40000
+    assert {'expected', 'scoring'}.isdisjoint(plan(S7_SPLIT)['inputs'][0])
+    evidence_ids = ['E1', 'E2', 'E3']
+    proposal = dict(PROPOSAL, evidence_ids=evidence_ids)
+    model = MemoryToolModel(replies=[
+        extraction_response(proposals=[proposal]), call('memory', {'action':'list_pages'}, 'dir'),
+        call('submit_changes', {'changes':[dict(action='ADD',p='P1',page={'new_title':'项目报告'})]}, 'submit'),
+    ])
+    observer = Observation()
+    model.callbacks = [observer]
+    result = asyncio.run(background_case(case, ModelCatalog('A', {'A': model}), 'A'))
+    assert result['status'] == 'completed' and result['observations']['saved'] == 1
+    assert [(c['stage'], c['batch']) for c in observer.calls] == [('extract', 1), ('organize', 1), ('organize', 1)]
+    extracted = json.loads(observer.calls[0]['payloads'][0])['batch']['units']
+    assert [u['role'] for u in extracted] == ['human', 'tool', 'ai']
+    assert extracted[1]['tool_pair_status'] == 'paired' and extracted[1]['omitted_chars'] > 40000
+    assert 'ERROR 登录用例失败' in extracted[1]['preview_parts'][-1]['text']
+    reviewed = json.loads(observer.calls[1]['payloads'][0])['evidence']
+    assert reviewed[1]['preview_parts'] == extracted[1]['preview_parts']
+    assert observer.calls[2]['estimated_message_tokens'] > observer.calls[1]['estimated_message_tokens']
+    assert all(c['usage'] is None for c in observer.calls)
+    assert observer.calls[2]['tool_calls'][0]['args']['changes'][0]['action'] == 'ADD'
+    assert observer.calls[2]['visible_messages'][-1]['tool_call_id'] == 'dir'
+    proofs = result['observations']['sources']
+    assert {p['message_id'] for p in proofs} == {'new-0','new-1','new-2'}
+    assert all(p['evidence_format'] == 2 for p in proofs)
+
+
+def test_s8_holdout_is_frozen_and_contains_independent_old_pages():
+    from scripts.memory_wiki_evaluation import S8_HOLDOUT, plan, selected_cases
+
+    cases = selected_cases(S8_HOLDOUT)
+    assert [case['case_id'] for case in cases] == ['S8_WITHDRAW', 'S8_UNVERIFIED']
+    assert all(len(case['input']['wiki']['pages']) == 2 for case in cases)
+    assert all('expected' not in case for case in plan(S8_HOLDOUT)['inputs'])
+
+
+def test_evaluation_identity_distinguishes_explicit_defaults_from_model_budget():
+    from naiyue_test_agent.memory_settings import MemorySettings
+    from scripts.memory_evaluation_cases import evaluation_model_identity
+
+    model = MemoryToolModel(replies=[])
+    settings = MemorySettings()
+    matched = settings.model_copy(update={
+        'max_input_tokens': settings.max_input_tokens,
+        'max_output_tokens': settings.max_output_tokens,
+        'comparison_material_bytes': settings.comparison_material_bytes,
+    })
+    default = evaluation_model_identity(model, settings)
+    explicit = evaluation_model_identity(model, matched)
+    assert default['memory_settings_sha256'] == explicit['memory_settings_sha256']
+    assert (default['memory_budget']['input_cap'], default['memory_budget']['output_cap']) == (111616, 16384)
+    assert (explicit['memory_budget']['input_cap'], explicit['memory_budget']['output_cap']) == (16000, 4096)
+    assert not any(default['memory_budget']['explicit'].values())
+    assert all(explicit['memory_budget']['explicit'].values())

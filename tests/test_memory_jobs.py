@@ -12,9 +12,23 @@ from naiyue_test_agent.application.memory.memory_jobs import MemoryJobs
 from naiyue_test_agent.application.memory.memory_access import MemoryAccess
 from naiyue_test_agent.storage.project_store import ProjectStore
 from naiyue_test_agent.memory_settings import MemorySettings
-from naiyue_test_agent.model_access import ModelCatalog
+from naiyue_test_agent.model_access import MODEL_LIMITS_METADATA_KEY, ModelCatalog
 from test_memory_lifecycle import source
-from test_async_application import StreamingToolModel
+from test_async_application import StreamingToolModel, call
+
+
+class MemoryToolModel(StreamingToolModel):
+    def model_post_init(self, context):
+        super().model_post_init(context)
+        if self.metadata is None:
+            self.metadata = {}
+        self.metadata.setdefault(MODEL_LIMITS_METADATA_KEY, {
+            'context_window_tokens': 128000, 'max_output_tokens': 16384})
+
+
+def extraction_response(**changes):
+    value = dict(overview=dict(goal='测试任务', progress='完成一个检查', blockers='', next_step='继续验证'), proposals=[])
+    return call('submit_extraction', value | changes)
 
 
 def response(**changes):
@@ -29,7 +43,7 @@ def jobs(tmp_path):
         storage.sessions.bind_workspace(str(uuid4()),tmp_path)
         storage.sessions.create('s',dict(thread_id='s',model_id='A',workspace_root=tmp_path,active_tool_names=['memory'],permission_mode='Default'))
         access=MemoryAccess(storage,MemorySettings(auto_enabled=False),tmp_path/'data')
-        model=StreamingToolModel(replies=[response()])
+        model=MemoryToolModel(replies=[extraction_response()])
         yield storage,access,model,tmp_path
         access.close()
 

@@ -19,14 +19,40 @@ from scripts.memory_evaluation_cases import evaluation_model_identity, safe_repo
 
 
 class Observation(BaseCallbackHandler):
-    def __init__(self):self.calls=[];self.outputs=[]
-    def on_chat_model_start(self,serialized,messages,*,run_id,**kwargs):
-        self.calls.append(dict(run_id=str(run_id),start=time.monotonic(),elapsed_ms=None,usage=None))
+    def __init__(self):self.calls=[]
+    def on_chat_model_start(self,serialized,messages,*,run_id,metadata=None,**kwargs):
+        stage = (metadata or {}).get('memory_stage')
+        row = dict(run_id=str(run_id),start=time.monotonic(),elapsed_ms=None,usage=None,
+                   stage=stage,batch=(metadata or {}).get('memory_batch'))
+        params = kwargs.get('invocation_params') or {}
+        row['output_limits'] = {key: params[key] for key in ('max_tokens', 'max_output_tokens', 'num_predict')
+                                if type(params.get(key)) is int}
+        if stage in ('extract', 'organize') and len(messages) == 1:
+            from langchain_core.messages.utils import count_tokens_approximately
+            visible = [{'role': message.type, 'content': message.content,
+                        'tool_calls': getattr(message, 'tool_calls', []),
+                        'tool_call_id': getattr(message, 'tool_call_id', None),
+                        'tool_status': getattr(message, 'status', None),
+                        'name': message.name}
+                       for message in messages[0]]
+            encoded = len(json.dumps(visible, ensure_ascii=False).encode())
+            tools = params.get('tools')
+            if isinstance(tools, list):
+                row['request_tools'] = tools
+                row['estimated_input_tokens'] = count_tokens_approximately(messages[0], tools=tools)
+            row['visible_messages'] = visible
+            row['estimated_message_tokens'] = max(count_tokens_approximately(messages[0]), (encoded + 2) // 3)
+            row['payloads'] = [message.content for message in messages[0][1:]]
+        self.calls.append(row)
     def on_llm_end(self,response,*,run_id,**kwargs):
         row=next((r for r in self.calls if r['run_id']==str(run_id)),None)
         message=response.generations[0][0].message
-        if row:row.update(elapsed_ms=(time.monotonic()-row['start'])*1000,usage=message.usage_metadata)
-        self.outputs.append(message.content)
+        if row:row.update(elapsed_ms=(time.monotonic()-row['start'])*1000,usage=message.usage_metadata,
+                          output=message.content, tool_calls=message.tool_calls,
+                          invalid_tool_calls=message.invalid_tool_calls,
+                          stop_reason={key: message.response_metadata[key] for key in
+                                       ('status', 'finish_reason', 'stop_reason', 'done_reason')
+                                       if key in message.response_metadata})
     def on_llm_error(self,error,*,run_id,**kwargs):
         row=next((r for r in self.calls if r['run_id']==str(run_id)),None)
         if row:row.update(elapsed_ms=(time.monotonic()-row['start'])*1000,error_type=type(error).__name__)
@@ -84,12 +110,23 @@ async def background_case(case,catalog,model_id,settings=None):
             access=MemoryAccess(store,settings,root/'data');jobs=MemoryJobs(access,catalog)
             try:
                 seed_wiki(access,'old',source,now)
+                baseline = _memory_snapshot(access)
+                baseline_pages = _page_snapshot(access)
+                materials = []
                 for i,entry in enumerate(source['sources']):
-                    material=dict(id=f'new-{i}',role=entry['role'],text=entry['text'])
+                    material=dict(id=f'new-{i}',role=entry['role'],text=entry['text'],occurred_at=entry['occurred_at']+shift)
                     if entry['role']=='tool':material['tool_call_id']=f'new-tool-{i}'
-                    seed_sources(store,'probe',[material],at=entry['occurred_at']+shift)
-                async def injected(*a,**kw):raise OSError('synthetic_B_failure')
-                fault=patch('naiyue_test_agent.application.memory.memory_organization.organize',injected) if source['scenario']['failure_stage']=='B' else nullcontext()
+                    materials.append(material)
+                seed_sources(store,'probe',materials,at=now)
+                injected_hits = 0
+
+                async def injected(*a, **kw):
+                    nonlocal injected_hits
+                    injected_hits += 1
+                    raise OSError('synthetic_B_failure')
+
+                fault = (patch('naiyue_test_agent.application.memory.memory_review_agent.Review.review', injected)
+                         if source['scenario']['failure_stage'] == 'B' else nullcontext())
                 with fault:
                     accepted=await jobs.request(source_session_id='probe',target_session_id='probe',workspace_root=root,
                         origin_run_id='evaluation',model_id=model_id)
@@ -101,12 +138,15 @@ async def background_case(case,catalog,model_id,settings=None):
                 source_keys = {(proof['scope'], proof['memory_id'], proof['memory_version']) for proof in sources}
                 missing_proof = any((row['scope'], row['memory_id'], row['version']) not in source_keys
                                     for row in memories if row['status'] in ('active', 'candidate'))
-                injected_ok=source['scenario']['failure_stage']=='B' and job.overview_saved==1 and job.saved==0 and job.failed>0
-                completed = (job.result_status == 'completed' or injected_ok) and not missing_proof
+                injected_ok=injected_hits>0 and job.overview_saved==1 and job.saved==0 and job.failed>0
+                completed = (injected_ok if source['scenario']['failure_stage']=='B' else job.result_status=='completed') and not missing_proof
                 result.update(status='completed' if completed else 'failed',observations=dict(
                     result_status=job.result_status,overview_saved=job.overview_saved,saved=job.saved,
                     failures=job.failed,error_type=job.error_type,termination=job.termination,skipped=job.skipped,memories=memories,complete=True,
-                    injected_failure=source['scenario']['failure_stage'], sources=sources))
+                    injected_failure=source['scenario']['failure_stage'], sources=sources, baseline_memories=baseline,
+                    pages=_page_snapshot(access), baseline_pages=baseline_pages,
+                    memory_versions=_version_snapshot(access, memories),
+                    overview=store.memory.overview('probe').get('overview')))
                 if missing_proof:
                     result['observations']['failure_reason'] = 'memory_source_projection_missing'
             except Exception as error:result['observations']=dict(error_type=type(error).__name__,complete=False)
@@ -137,22 +177,33 @@ async def background_case(case,catalog,model_id,settings=None):
     return result
 
 
+def _page_snapshot(access):
+    return [row for _, repo in access._stores('both') for row in repo.database.read_rows(
+        'SELECT page_id,scope,topic,title,version FROM naiyue_memory_pages ORDER BY page_id', ())]
+
+
 def _memory_snapshot(access):
     return [row for _, repo in access._stores('both') for row in repo.database.read_rows(
         'SELECT memory_id,page_id,version,scope,status,title,body,evidence_at,expires_at FROM naiyue_memories ORDER BY memory_id', ())]
 
 
+def _version_snapshot(access, memories):
+    stores = dict(access._stores('both'))
+    return {row['memory_id']: stores[row['scope']].versions(row['memory_id'])
+            for row in memories}
+
+
 def _source_snapshot(access, memories):
     result = []
     fields = ('memory_id', 'memory_version', 'session_id', 'message_id', 'start_offset',
-              'end_offset', 'quote', 'supports_scope')
+              'end_offset', 'quote', 'supports_scope', 'evidence_format', 'visible_ranges_json')
     for scope, repo in access._stores('both'):
         versions = [(row['memory_id'], row['version']) for row in memories if row['scope'] == scope]
         for start in range(0, len(versions), 50):
             for proof in repo.wiki_sources(versions[start:start+50]):
-                result.append(dict(scope=scope, **{field: proof[field] for field in fields}))
+                result.append(dict(scope=scope, **{field: proof.get(field) for field in fields}))
     return sorted(result, key=lambda proof: (proof['scope'], proof['memory_id'], proof['message_id'],
-                                             proof['start_offset']))
+                                             proof['start_offset'] if proof['start_offset'] is not None else -1))
 
 
 class _BorrowedCatalog:
@@ -296,17 +347,24 @@ async def run(args):
 async def _run(args):
     from naiyue_test_agent.model_access import load_model_catalog
     from naiyue_test_agent.settings import load_settings
-    from scripts.memory_wiki_evaluation import load_suite,provenance
+    from scripts.memory_wiki_evaluation import selected_cases,provenance
     from scripts.memory_evaluation_cases import write_report
-    cases,_=load_suite();cases=[c for c in cases if c['split']==args.split]
+    cases=selected_cases(args.split)
     catalog = load_model_catalog(args.config)
     model = None
     try:
-        settings = load_settings().memory
+        profile = getattr(args, 'budget_profile', None)
+        settings = load_settings().memory if profile is None else MemorySettings()
+        if profile == 's7-matched':
+            settings = settings.model_copy(update={
+                'max_input_tokens': settings.max_input_tokens,
+                'max_output_tokens': settings.max_output_tokens,
+                'comparison_material_bytes': settings.comparison_material_bytes,
+            })
         identity=args.model_id or settings.model_id or catalog.default_model_id
         catalog.prepare_async_clients();model=catalog.get(identity);observer=Observation();previous=model.callbacks
-        model.callbacks=[*(previous or []),observer]
-        report=dict(effective_model=evaluation_model_identity(model,settings),protocol='wiki_v1',split=args.split,mode=args.mode,provenance=provenance(),model_id=identity,
+        model.callbacks=[*(getattr(previous, 'handlers', previous) or []),observer]
+        report=dict(budget_profile=profile, effective_model=evaluation_model_identity(model,settings),protocol='wiki_v1',split=args.split,mode=args.mode,provenance=provenance(args.split),model_id=identity,
             runtime_status='background_and_foreground_connected',product_quality_passed=None,semantic_status='needs_review',cases=[],sdk_attempts=None,fees=None)
         args.output_dir.mkdir(parents=True,exist_ok=True)
         import subprocess,zipfile
@@ -325,6 +383,7 @@ async def _run(args):
         raise
     try:
         for case in cases:
+            start = len(observer.calls)
             try:
                 if args.mode not in case['input']['scenario']['execution_modes']:
                     value=dict(case_id=case['case_id'],status='skipped',observations=dict(reason='mode_not_applicable'),semantic_review=None)
@@ -332,9 +391,8 @@ async def _run(args):
                 else:value=await background_case(case,catalog,identity,settings)
             except Exception as error:
                 value=dict(case_id=case['case_id'],status='failed',observations=dict(error_type=type(error).__name__,stage='case_setup'),semantic_review=None)
+            value['model_calls'] = [{k:v for k,v in r.items() if k!='start'} for r in observer.calls[start:]]
             report['cases'].append(value);report['model_requests']=len(observer.calls)
-            report['model_calls']=[{k:v for k,v in r.items() if k!='start'} for r in observer.calls]
-            report['model_outputs']=observer.outputs
             write_report(args.output_dir/(case['case_id']+'.json'),safe_report(value))
             print(json.dumps(dict(case_id=value['case_id'],status=value['status'],model_requests=len(observer.calls))),flush=True)
     finally:

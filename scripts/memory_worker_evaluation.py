@@ -113,7 +113,10 @@ async def execute(case):
                     passed=passed and {s['message_id'] for s in current}==expected_messages
                     for source in current:
                         original=case['old_body'] if source['message_id']=='old' else text
-                        passed=passed and source['quote']==original[source['start_offset']:source['end_offset']]
+                        if source['evidence_format'] == 2:
+                            passed = passed and json.loads(source['visible_ranges_json']) == [[0, len(original)]]
+                        else:
+                            passed=passed and source['quote']==original[source['start_offset']:source['end_offset']]
                 before=store.database.connection.total_changes
                 parts=prepare_memory_parts(memory,'probe',store.sessions.get('probe')['project_id'],
                     [HumanMessage(content='本地回归环境。另外 TC-99。')],None)

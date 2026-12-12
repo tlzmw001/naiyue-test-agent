@@ -11,12 +11,10 @@ def _fail(reason):
 
 
 def _merge(old,new):
-    merged={evidence.span_identity(s):dict(s) for s in old}
-    for source in new:
-        key=evidence.span_identity(source)
-        merged[key]=dict(source,supports_scope=source['supports_scope'] or merged.get(key,{}).get('supports_scope',False))
-    if len(merged)>8:_fail('memory_source_limit')
-    return list(merged.values())
+    merged = evidence.merge_sources([*old, *new])
+    if len(merged) > 8:
+        _fail('memory_source_limit')
+    return merged
 
 
 def commit(writer,archive,workspace_id,caller,request,settings,now):
@@ -58,7 +56,7 @@ def commit(writer,archive,workspace_id,caller,request,settings,now):
                 intent='activate',gaps=json.loads(old['gaps_json']),reason=old['reason'],deadline=old['deadline_at'])
         evidence.sensitive(p)
         valid=[s for s in sources if s['user_origin']] if p['basis']=='user_declaration' else [
-            s for s in sources if s['tool_success'] and p.get('target')] if p['basis']=='tool_observation' else list(sources)
+            s for s in sources if s['tool_success'] and (p.get('target') or mode=='confirm' and old['target'] is None)] if p['basis']=='tool_observation' else list(sources)
         if not valid:_fail('memory_direct_source_required')
         if scope=='personal' and not any(s['user_origin'] for s in sources):_fail('memory_user_source_required')
         fresh=[s for s in valid if old is None or s['occurred_at']>old['evidence_at']]

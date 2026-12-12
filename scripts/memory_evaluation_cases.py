@@ -109,12 +109,14 @@ def seed_sources(storage, sid, sources, *, at):
         else:
             raise ValueError('semantic_source_role_invalid')
         messages.append((message, reply_id))
+    source_times = {source['id']: source.get('occurred_at', at) for source in inputs}
     for index, (message, message_reply) in enumerate(messages):
         body = json.dumps(message_to_dict(message), ensure_ascii=False, sort_keys=True)
         facts.append(dict(message_id=message.id, body_json=body, body_hash=hashlib.sha256(body.encode()).hexdigest(),
             kind='message', source_checkpoint_id='probe-checkpoint', message_type=message.type,
             parent_message_id=message.id + '-owner' if message.type == 'tool' else None,
-            reply_id=message_reply, occurred_at=at + index / 100))
+            reply_id=message_reply, occurred_at=source_times.get(
+                message.id, source_times.get(message.id.removesuffix('-owner'), at)) + index / 100))
     head = next((r for r in storage.conversation.chat_heads(sid) if r['thread_id'] == row['thread_id']), {})
     storage.conversation.save_chat_updates(sid, [ChatUpdate(row['thread_id'], '', 'root', head.get('revision', 0),
         uuid4().hex, tuple(facts), boundaries=tuple(boundaries))])
@@ -142,7 +144,19 @@ def evaluation_model_identity(model,settings):
     names=('temperature','top_p','seed','max_tokens','num_predict','max_retries',
         'reasoning','reasoning_effort','thinking','think','model_kwargs')
     effective={name:getattr(model,name,None) for name in names}
+    from naiyue_test_agent.model_access import MODEL_LIMITS_METADATA_KEY
+    from naiyue_test_agent.application.memory.memory_agent_loop import limits
+    from naiyue_test_agent.contracts.memory import MemoryReadError
+
+    metadata = (getattr(model, 'metadata', None) or {}).get(MODEL_LIMITS_METADATA_KEY) or {}
+    budget_keys = ('max_input_tokens', 'max_output_tokens', 'comparison_material_bytes')
+    try:
+        input_cap, output_cap = limits(model, settings)
+    except (MemoryReadError, AttributeError):
+        input_cap = output_cap = None
     return dict(identity_status='available' if identity else 'partial',
+        memory_budget=dict(model_limits=metadata, input_cap=input_cap, output_cap=output_cap,
+                           explicit={key: key in settings.model_fields_set for key in budget_keys}),
         adapter_identity={k:identity[k] for k in ('version','model_id','request_model','kind','api',
             'route_fingerprint','thinking_fingerprint','input_profile_fingerprint','adapter_fingerprint') if k in identity},
         settings_sha256=fingerprint(effective),

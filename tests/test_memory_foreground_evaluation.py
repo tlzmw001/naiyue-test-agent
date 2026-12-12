@@ -27,8 +27,9 @@ def run_case(case, model):
 
 def record(case, *, quote=None):
     text = case['input']['sources'][0]['text']
-    request = args(sources=[dict(current_user=True, quote=text if quote is None else quote)])
-    request.update(scope='personal', scope_source_indexes=[0])
+    from test_memory_wiki_tools import reference_request
+    request = reference_request(args())
+    request.update(scope='personal', source_refs=['current_user' if quote is None else 'invalid-source-ref'])
     request['proposal'].update(body=text)
     request['destination']['new_page']['topic'] = 'collaboration'
     return request
@@ -95,10 +96,10 @@ def test_removed_kind_is_rejected_and_old_identity_preserved():
                 result = next(m for m in reversed(messages) if m.type == 'tool')
                 old, = json.loads(result.content)['items']
                 user = next(m.content for m in reversed(messages) if m.type == 'human')
-                request = dict(action='update', scope=old['scope'], memory_id=old['memory_id'],
-                    expected_version=old['version'], change=dict(mode='replace', proposal=dict(
+                request = dict(action='update', scope=old['scope'], target=dict(memory_id=old['memory_id'],
+                    expected_version=old['version']), change=dict(mode='replace', proposal=dict(
                         title='变更', subject='变更', kind='convention', body=user, basis='user_declaration',
-                        intent='activate', reason='当前约定')), sources=[dict(current_user=True, quote=user)])
+                        intent='activate', reason='当前约定')), source_refs=['current_user'])
                 self.replies.insert(0, call('memory', {'request': request}, identity='forbidden'))
             return await super()._next(messages)
 

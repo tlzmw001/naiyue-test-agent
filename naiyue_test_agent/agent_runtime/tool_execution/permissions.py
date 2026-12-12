@@ -239,7 +239,7 @@ class AutoPermissionReviewer:
             steps.close()
 
 
-async def prepare_permission_call(call, spec, context, settings, session_allow):
+async def prepare_permission_call(call, spec, context, settings, session_allow, *, source_user=None):
     prepared = {'id': call['id'], 'name': call['name'], 'args': call['args']}
     try:
         args = spec.validate_input(call['args']).model_dump(mode='json')
@@ -268,6 +268,11 @@ async def prepare_permission_call(call, spec, context, settings, session_allow):
     from naiyue_test_agent.tools.memory_actions import memory_action_contract
     if memory_action_contract(spec):
         subject['argument_contract']=memory_action_contract(spec)
+    if subject.get('argument_contract') == 'memory_actions_v3' and 'current_user' in args['request'].get('source_refs', []):
+        if source_user is None or context.scope.identity.agent_path != 'root':
+            return {**prepared, 'validation': 'target_error',
+                    'feedback': 'current_user is unavailable. Read the message with history and use its source_ref.'}
+        subject['source_user'] = source_user
     root = context.scope.identity.execution_root
     if root is not None and root.project_revision is not None:
         subject['project_revision'] = root.project_revision
@@ -310,7 +315,8 @@ class PermissionMiddleware(AgentMiddleware):
             raise ValueError('Auto permission reviewer is required')
 
     async def prepare_local_batch(self, state, runtime):
-        message = next((item for item in reversed(state['messages']) if isinstance(item, AIMessage)), None)
+        preceding = reversed(state['messages'])
+        message = next((item for item in preceding if isinstance(item, AIMessage)), None)
         if message is None or not message.tool_calls:
             return None
         context = runtime.context
@@ -330,7 +336,22 @@ class PermissionMiddleware(AgentMiddleware):
         if mode == 'Auto' and self.reviewer is None:
             raise PermissionMechanismError('Permission mode is unavailable')
         specs = {spec.tool.name: spec for spec in batch_tool_specs(self.registry, state, context)}
-        calls = [await prepare_permission_call(call, specs[call['name']], context, self.settings, choice['session_allow'])
+        source_user = None
+        if any(call['name'] == 'memory' for call in message.tool_calls):
+            from hashlib import sha256
+            from naiyue_test_agent.contracts.memory_source_refs import visible_input_text
+            reply = message.additional_kwargs.get('naiyue_reply_id') or state.get('active_reply_id')
+            for item in preceding:
+                if (reply and isinstance(item, HumanMessage) and
+                        item.additional_kwargs.get('naiyue_human_input') is True and
+                        not item.additional_kwargs.get('naiyue_compaction_summary') and
+                        item.additional_kwargs.get('naiyue_reply_id') == reply):
+                    text = visible_input_text(item.content)
+                    if item.id and text:
+                        source_user = {'message_id': item.id, 'digest': sha256(text.encode()).hexdigest()}
+                    break
+        calls = [await prepare_permission_call(call, specs[call['name']], context, self.settings,
+                                                choice['session_allow'], source_user=source_user)
                  for call in message.tool_calls if call['name'] in specs]
         return ({**view, 'batch_id': message.id, 'mode': mode,
                  'session_allow': choice['session_allow'], 'calls': calls}, choice.get('project_instructions'))

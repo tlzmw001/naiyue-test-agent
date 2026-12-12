@@ -1,5 +1,5 @@
 """Memory content on either database; project evidence stays on its owning archive."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import json
 import logging
 import sqlite3
@@ -62,9 +62,7 @@ class MemoryRepo:
     def batch_reader(self, sensitive_pattern):
         try:
             with self.database.transaction() as connection:
-                connection.create_function('naiyue_memory_sensitive', 1,
-                    lambda text: bool(sensitive_pattern.search(text)), deterministic=True)
-                yield ArchiveReader(connection)
+                yield ArchiveReader(connection, sensitive_pattern)
         except sqlite3.Error as error:
             logger.error('memory_batch_read_failed error_type=%s', type(error).__name__)
             raise MemoryReadError('memory_batch_read_failed') from error
@@ -132,26 +130,39 @@ class MemoryRepo:
         with self.database.lock:
             c=self.database.connection
             try:
-                info=c.execute('SELECT * FROM naiyue_memory_info').fetchone()
-                if info['format_version']==5:
-                    memory_wiki_schema.check(c)
-                    return dict(generation_id=info['generation_id'],backup=None)
-                memory_schema.check(c,version=4)
-                project=c.execute("SELECT 1 FROM sqlite_master WHERE name='naiyue_store_info'").fetchone()
-                scope='workspace' if project else 'personal'
-                from .queries import workspace_binding
-                binding=workspace_binding(c) if project else None
-                if project and binding is None:raise MemoryReadError('memory_scope_mismatch')
-                workspace_id=binding['workspace_id'] if binding else None
-                backup=None
-                if project and self.database.path is not None:
-                    backup=create_backup(c,self.database.path,target_schema=26)
-                with self.database.transaction(write=True):
+                with ExitStack() as transaction:
+                    project=c.execute("SELECT 1 FROM sqlite_master WHERE name='naiyue_store_info'").fetchone()
                     if not project:
-                        backup=str(backup_format(self.database.path,version=4))
-                    memory_wiki_migration.upgrade(c,scope=scope,workspace_id=workspace_id,now=now)
+                        # Personal databases can have independent owners in different processes.
+                        transaction.enter_context(self.database.transaction(write=True))
+                    info=c.execute('SELECT * FROM naiyue_memory_info').fetchone()
+                    if info['format_version']==6:
+                        memory_wiki_schema.check(c)
+                        return dict(generation_id=info['generation_id'],backup=None)
+                    version = info['format_version']
+                    if version == 4:
+                        memory_schema.check(c, version=4)
+                    else:
+                        memory_wiki_schema.check(c, format_version=5)
+                    scope='workspace' if project else 'personal'
+                    from .queries import workspace_binding
+                    binding=workspace_binding(c) if project else None
+                    if project and binding is None:raise MemoryReadError('memory_scope_mismatch')
+                    workspace_id=binding['workspace_id'] if binding else None
+                    backup=None
+                    if project:
+                        if self.database.path is not None:
+                            backup=create_backup(c,self.database.path,target_schema=27)
+                        transaction.enter_context(self.database.transaction(write=True))
+                    else:
+                        backup=str(backup_format(self.database.path,version=version))
+                    if version == 5:
+                        memory_wiki_schema.upgrade_message_sources(c)
+                        c.execute('UPDATE naiyue_store_info SET version=27' if project else 'PRAGMA user_version=6')
+                    else:
+                        memory_wiki_migration.upgrade(c, scope=scope, workspace_id=workspace_id, now=now)
                     generation=c.execute('SELECT generation_id FROM naiyue_memory_info').fetchone()[0]
-                return dict(generation_id=generation,backup=backup)
+                    return dict(generation_id=generation,backup=backup)
             except Exception as error:
                 logger.error('memory_wiki_prepare_failed error_type=%s',type(error).__name__)
                 raise
@@ -232,7 +243,7 @@ class MemoryRepo:
     def wiki_external_links(self, limit, after=None):
         with self._wiki_transaction() as c:
             if not c.execute("SELECT 1 FROM sqlite_master WHERE name='naiyue_memory_info'").fetchone():return []
-            if c.execute('SELECT format_version FROM naiyue_memory_info').fetchone()[0]!=5:return []
+            if c.execute('SELECT format_version FROM naiyue_memory_info').fetchone()[0]!=6:return []
             return [r[0] for r in c.execute("SELECT DISTINCT to_page_id FROM naiyue_memory_page_links WHERE to_scope='personal' AND (? IS NULL OR to_page_id>?) ORDER BY to_page_id LIMIT ?",(after,after,limit))]
 
     def wiki_existing_pages(self, identities):

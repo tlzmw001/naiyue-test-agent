@@ -1,5 +1,6 @@
 """Two-stage contracts never turn a bad group into an independent write."""
 import json
+from memory_wiki_helpers import extract, extraction_proposal, review_add, review_plan, review_read
 import pytest
 from test_memory_batches import archive
 from test_memory_readonly import memory
@@ -71,9 +72,9 @@ def test_shared_old_target_forms_one_complete_group():
     assert [g['proposal_ids'] for g in groups]==[['P1','P2'],['P3']]
 
 
-def _wiki_worker_case(archive, tmp_path, replies):
+def _wiki_worker_case(archive, tmp_path, replies, **settings):
     from langchain_core.messages import HumanMessage
-    from test_async_application import StreamingToolModel
+    from test_memory_jobs import MemoryToolModel
     from test_memory_batches import save
     from test_memory_job_runner import fixture
     import time
@@ -82,25 +83,18 @@ def _wiki_worker_case(archive, tmp_path, replies):
     archive.memory.prepare_wiki(now=now)
     save(archive, [HumanMessage(id='u', content='以后使用.venv',
         additional_kwargs={'naiyue_human_input': True})], occurred_at=now - 1)
-    return fixture(archive, tmp_path, StreamingToolModel(replies=replies))
+    return fixture(archive, tmp_path, MemoryToolModel(replies=replies), **settings)
 
 
 def _wiki_extract(**changes):
-    from langchain_core.messages import AIMessage
-    from memory_wiki_helpers import proposed as wiki_proposal
-    from test_memory_batches import result
+    from memory_wiki_helpers import extract, extraction_proposal, proposed
 
-    return AIMessage(content=json.dumps(result(proposals=[wiki_proposal(matter='本地回归环境')]) | changes))
+    proposals = changes.pop('proposals', [extraction_proposal(proposed())])
+    return extract(proposals, **changes)
 
 
 def _wiki_add():
-    from test_memory_wiki_worker import finish, read
-
-    return [
-        read(dict(action='list_pages')),
-        finish(decisions=[dict(relation='add', proposal_ids=['P1'], destination='N1')],
-               page_changes=[dict(ref='N1', topic='working_agreements', title='本地回归环境', description='')]),
-    ]
+    return [review_read(action='list_pages'), review_add('本地回归环境')]
 
 
 def test_worker_uses_one_extraction_and_bounded_organization(archive, tmp_path):
@@ -129,7 +123,7 @@ def test_bad_comparison_keeps_overview_without_candidate_fallback(archive, tmp_p
     from naiyue_test_agent.application.memory.memory_job_runner import drive
 
     async def run():
-        service, job, _ = _wiki_worker_case(archive, tmp_path, [_wiki_extract(), AIMessage(content='{broken'), AIMessage(content='{still broken')])
+        service, job, _ = _wiki_worker_case(archive, tmp_path, [_wiki_extract(), AIMessage(content='{broken'), AIMessage(content='{still broken')], max_model_calls=2)
         try:
             await drive(service, job)
             assert job.overview_saved == 1 and job.saved == 0 and job.failed == 1
@@ -144,15 +138,14 @@ def test_bad_comparison_keeps_overview_without_candidate_fallback(archive, tmp_p
 def test_worker_corrects_same_id_even_when_old_quote_unavailable(archive, tmp_path, old_source_missing):
     import asyncio
     import time
-    from langchain_core.messages import HumanMessage, AIMessage
+    from langchain_core.messages import HumanMessage
     from memory_wiki_helpers import proposed as wiki_proposal
     from naiyue_test_agent.application.memory.memory_job_runner import drive
     from naiyue_test_agent.application.memory.memory_wiki_protocol import bind_extraction
-    from test_async_application import StreamingToolModel
-    from test_memory_batches import save, result, batch as make_batch
+    from test_memory_jobs import MemoryToolModel
+    from test_memory_batches import save, batch as make_batch
     from test_memory_job_runner import fixture
     from test_memory_wiki_pagination import decode_content
-    from test_memory_wiki_worker import finish, read
 
     async def run():
         now = time.time()
@@ -161,7 +154,7 @@ def test_worker_corrects_same_id_even_when_old_quote_unavailable(archive, tmp_pa
         text = '以后本地回归使用.venv，CI保持原样。'
         save(archive, [HumanMessage(id='old', content=old_text,
             additional_kwargs={'naiyue_human_input': True})], occurred_at=now-20)
-        model = StreamingToolModel(replies=[])
+        model = MemoryToolModel(replies=[])
         service, job, _ = fixture(archive, tmp_path, model)
         try:
             raw = wiki_proposal(matter='本地回归环境', subject='本地回归环境', body=old_text)
@@ -174,21 +167,10 @@ def test_worker_corrects_same_id_even_when_old_quote_unavailable(archive, tmp_pa
             if old_source_missing:
                 with archive.database.transaction(write=True) as c:
                     c.execute('DELETE FROM naiyue_chat_messages WHERE message_id=?', ('old',))
-            built = make_batch(archive)
-            old_result = service.memory.query_wiki('session', job.project_id, dict(action='read',
-                scope='workspace', memory_id=first['memory_id']), now=now)
-            proof, = decode_content(old_result)['entries'][0]['sources']
-            assert proof['available'] is not old_source_missing
-            if old_source_missing:
-                assert 'quote' not in proof
-            eid = next(u['evidence_id'] for u in built['units'] if u['message_id'] == 'new')
-            p = dict(raw, body=text, sources=[dict(evidence_id=eid)])
-            new = bind_extraction(p, built, 1)
-            d = dict(relation='correction', proposal_ids=['P1'], old_refs=['O1'], target_old_ref='O1',
-                     confirmation_scope='whole', evidence_ids=[eid], proposal=new['proposal'])
-            model.replies = [AIMessage(content=json.dumps(result(proposals=[p]))),
-                read(dict(action='list_pages')),
-                read(dict(action='read_page', page_id=first['page_id'])), finish(decisions=[d])]
+            model.replies = [extract([extraction_proposal(dict(raw, body=text, sources=[dict(evidence_id='E1' if old_source_missing else 'E2')]))]),
+                review_read(action='list_pages'),
+                review_read(action='read_page', page_id=first['page_id']),
+                review_plan(dict(action='UPDATE', p='P1', old='O1', body=text))]
             job.upper = 2
             await drive(service, job)
             assert job.saved == 1 and job.failed == 0 and len(model.seen) == 4
@@ -244,38 +226,31 @@ def test_update_only_permission_is_not_preemptively_treated_as_record(memory):
 
 
 def _two_wiki_proposals():
-    from memory_wiki_helpers import proposed as wiki_proposal
+    from memory_wiki_helpers import proposed
 
-    return [
-        wiki_proposal(matter='环境'),
-        wiki_proposal(matter='报告语言', topic='stable_knowledge', subject='报告语言',
-                      body='报告使用中文'),
-    ]
+    return [extraction_proposal(proposed()), extraction_proposal(proposed(
+        topic='stable_knowledge', body='报告使用中文'))]
 
 
 def _second_topic_add():
-    from test_memory_wiki_worker import finish, read
-
-    return [read(dict(action='list_pages')),
-        finish(decisions=[dict(relation='add', proposal_ids=['P2'], destination='N2')],
-            page_changes=[dict(ref='N2', topic='stable_knowledge', title='报告语言', description='')])]
+    return [review_read(action='list_pages'), review_add('报告语言', 'P2')]
 
 
 def test_comparison_bad_unroutable_group_does_not_erase_independent_group(archive, tmp_path):
     import asyncio
     from naiyue_test_agent.application.memory.memory_job_runner import drive
-    from test_memory_wiki_worker import finish
 
     async def run():
         replies = [_wiki_extract(proposals=_two_wiki_proposals()),
-            finish(decisions=[dict(relation='supplement', proposal_ids=['P1'], old_refs=['O99'],
-                                  target_old_ref='O99', evidence_ids=['E1'])]), *_second_topic_add()]
-        service, job, _ = _wiki_worker_case(archive, tmp_path, replies)
+            review_plan(dict(action='UPDATE', p='P1', old='O99', body='环境')),
+            review_plan(dict(action='UPDATE', p='P1', old='O99', body='环境')), *_second_topic_add()]
+        service, job, _ = _wiki_worker_case(archive, tmp_path, replies, max_model_calls=2)
         try:
             await drive(service, job)
             assert job.saved == 1 and job.failed == 1 and job.overview_saved == 1
-            assert len(job.model.seen) == 4 and not job.model.replies
-            assert 'wiki_commit_failed' in job.skipped
+            assert len(job.model.seen) == 5 and not job.model.replies
+            assert 'wiki_organization_failed' in job.skipped
+            assert json.loads(job.model.seen[2][-1].content)['issues'][0]['code'] == 'memory_not_discovered'
             assert [r[0] for r in archive.database.connection.execute(
                 'SELECT body FROM naiyue_memories')] == ['报告使用中文']
         finally:
@@ -287,24 +262,23 @@ def test_comparison_bad_unroutable_group_does_not_erase_independent_group(archiv
 def test_oversized_group_is_skipped_without_truncating_independent_group(archive, tmp_path, monkeypatch, constraint):
     import asyncio
     from naiyue_test_agent.application.memory.memory_job_runner import drive
-    from naiyue_test_agent.application.memory.memory_organization_reads import Ledger
-    from test_memory_wiki_worker import read
+    from naiyue_test_agent.application.memory.memory_review_agent import Review
 
     async def run():
         replies = [_wiki_extract(proposals=_two_wiki_proposals()),
-            read(dict(action='list_pages')), *_second_topic_add()]
+            review_read(action='list_pages'), *_second_topic_add()]
         service, job, _ = _wiki_worker_case(archive, tmp_path, replies)
         service.settings = service.memory.settings = MemorySettings(
             comparison_material_bytes=4096 if constraint == 'bytes' else 150000, max_input_tokens=16000)
-        original = Ledger.read
+        original = Review.fetch
 
-        def oversized(ledger, *args, **kwargs):
-            result = original(ledger, *args, **kwargs)
-            if ledger.topic == 'working_agreements':
-                return dict(result, content=('合成旧页。' * 500 if constraint == 'bytes' else 'synthetic older page body ' * 3500))
-            return result
+        def oversized(review, *args, **kwargs):
+            result, *rest = original(review, *args, **kwargs)
+            if review.ledger.topic == 'working_agreements':
+                result['pages'].append(dict(page_id='x', title='x', description='旧页' * (1000 if constraint == 'bytes' else 10000)))
+            return result, *rest
 
-        monkeypatch.setattr(Ledger, 'read', oversized)
+        monkeypatch.setattr(Review, 'fetch', oversized)
         try:
             await drive(service, job)
             assert job.saved == 1 and job.overview_saved == 1 and job.failed == 1
@@ -343,12 +317,13 @@ def test_invalid_overview_does_not_discard_valid_proposal(archive, tmp_path):
     from naiyue_test_agent.application.memory.memory_job_runner import drive
 
     async def run():
-        replies = [_wiki_extract(overview={'wrong': 'PRIVATE'}), *_wiki_add()]
-        service, job, _ = _wiki_worker_case(archive, tmp_path, replies)
+        replies = [_wiki_extract(overview={'wrong': 'PRIVATE'}), _wiki_extract(overview={'wrong': 'PRIVATE'}), *_wiki_add()]
+        service, job, _ = _wiki_worker_case(archive, tmp_path, replies, max_model_calls=2)
         try:
             await drive(service, job)
             assert job.saved == 1 and job.overview_saved == 0 and job.failed == 1
-            assert len(job.model.seen) == 3 and not job.model.replies
+            assert len(job.model.seen) == 4 and not job.model.replies
+            assert 'overview' not in json.loads(job.model.seen[2][1].content)
             assert archive.database.connection.execute('SELECT count(*) FROM naiyue_memories').fetchone()[0] == 1
         finally:
             service.memory.close()
@@ -358,13 +333,13 @@ def test_invalid_overview_does_not_discard_valid_proposal(archive, tmp_path):
 def test_failed_extraction_batch_advances_without_retrying_known_range(archive,tmp_path):
     import asyncio
     from langchain_core.messages import AIMessage,HumanMessage
-    from test_memory_batches import save,result
+    from test_memory_batches import save
     from test_memory_job_runner import fixture
-    from test_async_application import StreamingToolModel
+    from test_memory_jobs import MemoryToolModel
     from naiyue_test_agent.application.memory.memory_job_runner import drive
     async def run():
         save(archive,[HumanMessage(id='one',content='第一条完整消息。'),HumanMessage(id='two',content='第二条完整消息。')])
-        service,job,_=fixture(archive,tmp_path,StreamingToolModel(replies=[AIMessage(content='{broken'),AIMessage(content=json.dumps(result()))]),batch_max_messages=1)
+        service,job,_=fixture(archive,tmp_path,MemoryToolModel(replies=[AIMessage(content='{broken'),extract()]),batch_max_messages=1,max_model_calls=1)
         job.upper=2
         try:
             await drive(service,job)

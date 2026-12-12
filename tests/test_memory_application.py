@@ -9,9 +9,9 @@ from langchain_core.messages import AIMessage, SystemMessage
 from naiyue_test_agent.settings import AppSettings
 from naiyue_test_agent.tools.history import create_history_tool
 from naiyue_test_agent.tools.memory import create_memory_tool
-from test_async_application import StreamingToolModel,call
+from test_async_application import call
 from test_memory_tool import opened,feedback
-from test_memory_jobs import response
+from test_memory_jobs import MemoryToolModel, extraction_response
 
 
 def config(root,**memory):
@@ -20,8 +20,8 @@ def config(root,**memory):
 
 def test_refresh_finishes_root_before_independent_model_and_persists_overview(monkeypatch,tmp_path):
     async def scenario():
-        model=StreamingToolModel(replies=[call('memory',{'request': dict(action='refresh_overview')},'refresh'),
-            AIMessage(content='任务已登记'),response()])
+        model=MemoryToolModel(replies=[call('memory',{'request': dict(action='refresh_overview')},'refresh'),
+            AIMessage(content='任务已登记'),extraction_response()])
         async with opened(monkeypatch,tmp_path,model,settings=config(tmp_path)) as app:
             sid=await app.host.sessions.create_workspace('A',tmp_path)
             events=[];app.host.observability.subscribe(events.append)
@@ -45,8 +45,8 @@ def test_refresh_finishes_root_before_independent_model_and_persists_overview(mo
 @pytest.mark.parametrize('thresholds',[dict(trigger_turns=1,trigger_chars=99999),dict(trigger_turns=99999,trigger_chars=1)])
 def test_automatic_or_threshold_and_failure_does_not_repeat_old_range(monkeypatch,tmp_path,thresholds):
     async def scenario():
-        model=StreamingToolModel(replies=[AIMessage(content='第一轮完成'),AIMessage(content='invalid JSON'),
-            AIMessage(content='第二轮完成'),response()])
+        model=MemoryToolModel(replies=[AIMessage(content='第一轮完成'),AIMessage(content='truncated', response_metadata={'finish_reason': 'length'}),
+            AIMessage(content='第二轮完成'),extraction_response()])
         async with opened(monkeypatch,tmp_path,model,settings=config(tmp_path,auto_enabled=True,**thresholds)) as app:
             sid=await app.host.sessions.create_workspace('A',tmp_path)
             await app.host.runs.start(sid,[('user','第一轮')]);await app.host.sessions._sessions.memory_jobs.wait_idle()
@@ -61,8 +61,8 @@ def test_automatic_or_threshold_and_failure_does_not_repeat_old_range(monkeypatc
 
 def test_new_session_directory_is_first_request_only_and_history_reads_overview(monkeypatch,tmp_path):
     async def scenario():
-        model=StreamingToolModel(replies=[call('memory',{'request': dict(action='refresh_overview')}),AIMessage(content='已做测试'),
-            response(),AIMessage(content='知道下一步'),AIMessage(content='继续工作')])
+        model=MemoryToolModel(replies=[call('memory',{'request': dict(action='refresh_overview')}),AIMessage(content='已做测试'),
+            extraction_response(),AIMessage(content='知道下一步'),AIMessage(content='继续工作')])
         async with opened(monkeypatch,tmp_path,model,settings=config(tmp_path),
                 tools=[create_memory_tool(),create_history_tool()]) as app:
             first=await app.host.sessions.create_workspace('A',tmp_path)

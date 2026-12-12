@@ -10,6 +10,7 @@ from naiyue_test_agent.contracts.projects import ProjectError
 from naiyue_test_agent.tools.memory import create_memory_tool
 from test_async_application import StreamingToolModel, call
 from test_memory_wiki_mutations import args
+from test_memory_wiki_tools import reference_request
 from test_memory_wiki_pagination import decode_content
 from test_memory_tool import feedback
 from test_multi_project_runtime import multi_app, projects
@@ -18,7 +19,7 @@ from test_multi_project_runtime import multi_app, projects
 def test_personal_memory_shared_projects_chats_and_survives_project_close(monkeypatch, tmp_path):
     async def scenario():
         text = 'Use the virtual environment for testing'
-        model = StreamingToolModel(replies=[call('memory', {'request': dict(args(sources=[dict(current_user=True,quote=text)]),scope='personal',scope_source_indexes=[0],proposal=dict(args(sources=[])['proposal'],body=text))}),
+        model = StreamingToolModel(replies=[call('memory', {'request': dict(reference_request(args()),scope='personal',proposal=dict(args(sources=[])['proposal'],body=text))}),
             AIMessage(content='saved'), AIMessage(content='understood')])
         async with multi_app(monkeypatch, tmp_path, model, tools=[create_memory_tool()]) as (app, _):
             (pa, a), (_, b) = await projects(app, tmp_path)
@@ -45,7 +46,7 @@ def test_personal_memory_shared_projects_chats_and_survives_project_close(monkey
 def test_chats_write_personal_and_reject_project_memory(monkeypatch, tmp_path):
     async def scenario():
         text = 'Always answer in Chinese'
-        model = StreamingToolModel(replies=[call('memory', {'request': dict(args(sources=[dict(current_user=True,quote=text)]),scope='personal',scope_source_indexes=[0],proposal=dict(args(sources=[])['proposal'],body=text))}),
+        model = StreamingToolModel(replies=[call('memory', {'request': dict(reference_request(args()),scope='personal',proposal=dict(args(sources=[])['proposal'],body=text))}),
             AIMessage(content='saved')])
         async with multi_app(monkeypatch, tmp_path, model, tools=[create_memory_tool()]) as (app, _):
             chat = await app.chats.open()

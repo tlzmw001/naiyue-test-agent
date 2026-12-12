@@ -12,6 +12,11 @@ from memory_wiki_helpers import record
 from test_memory_wiki_pagination import decode_content
 
 
+def reference_request(request):
+    return {key: value for key, value in request.items() if key not in ('sources', 'scope_source_indexes')} | {
+        'source_refs': ['current_user']}
+
+
 def test_registered_memory_reads_real_page_without_model_search(monkeypatch,tmp_path):
     async def scenario():
         model=StreamingToolModel(replies=[])
@@ -41,7 +46,7 @@ def test_registered_memory_saves_real_user_source(monkeypatch,tmp_path):
     from test_memory_wiki_mutations import args
     async def scenario():
         settings=AppSettings.model_validate({'storage':{'data_dir':str(tmp_path/'data')},'memory':{'auto_enabled':False}})
-        request=args(sources=[dict(current_user=True,quote='以后测试使用.venv')])
+        request=reference_request(args())
         model=StreamingToolModel(replies=[call('memory',{'request':request}),AIMessage(content='完成')])
         async with opened(monkeypatch,tmp_path,model,tools=[create_memory_tool()],settings=settings) as app:
             sid=await app.host.sessions.create_workspace('A',tmp_path)
@@ -53,7 +58,7 @@ def test_registered_memory_saves_real_user_source(monkeypatch,tmp_path):
             row=store.database.connection.execute('SELECT body,version FROM naiyue_memories').fetchone()
             assert tuple(row)==('使用.venv',1)
             proof=store.database.connection.execute('SELECT user_origin,evidence_format FROM naiyue_memory_sources').fetchone()
-            assert tuple(proof)==(1,1)
+            assert tuple(proof)==(1,2)
     asyncio.run(scenario())
 
 
@@ -70,7 +75,7 @@ def test_wiki_writes_obey_deny_before_api(monkeypatch,tmp_path,mode):
     async def scenario():
         settings=AppSettings.model_validate(dict(storage=dict(data_dir=str(tmp_path/'data')),
             memory=dict(auto_enabled=False),permissions=dict(mode=mode,deny=[dict(tool='memory',args=dict(action='record'))])))
-        model=StreamingToolModel(replies=[call('memory',{'request':args(sources=[dict(current_user=True,quote='以后测试使用.venv')])}),AIMessage(content='已拒绝')])
+        model=StreamingToolModel(replies=[call('memory',{'request':reference_request(args())}),AIMessage(content='已拒绝')])
         async with opened(monkeypatch,tmp_path,model,tools=[create_memory_tool()],settings=settings) as app:
             sid=await app.host.sessions.create_workspace('A',tmp_path)
             result=await app.host.runs.start(sid,[('user','以后测试使用.venv')])
@@ -83,7 +88,7 @@ def test_required_source_save_failure_cannot_write_wiki(monkeypatch,tmp_path):
     from naiyue_test_agent.storage.errors import SessionPersistenceError
     async def scenario():
         settings=AppSettings.model_validate(dict(storage=dict(data_dir=str(tmp_path/'data')),memory=dict(auto_enabled=False)))
-        model=StreamingToolModel(replies=[call('memory',{'request':args(sources=[dict(current_user=True,quote='以后测试使用.venv')])}),AIMessage(content='记录失败')])
+        model=StreamingToolModel(replies=[call('memory',{'request':reference_request(args())}),AIMessage(content='记录失败')])
         async with opened(monkeypatch,tmp_path,model,tools=[create_memory_tool()],settings=settings) as app:
             sid=await app.host.sessions.create_workspace('A',tmp_path)
             storage=app.host.sessions._persistence.storage;storage.memory.prepare_wiki(now=time.time())
@@ -103,8 +108,10 @@ def test_required_source_save_failure_cannot_write_wiki(monkeypatch,tmp_path):
 
 @pytest.mark.parametrize('action',['organize','refresh_overview'])
 def test_wiki_background_action_registers_real_task_without_claiming_saved(monkeypatch,tmp_path,action):
+    from test_memory_jobs import MemoryToolModel, extraction_response
+
     async def scenario():
-        model=StreamingToolModel(replies=[])
+        model=MemoryToolModel(replies=[])
         settings=AppSettings.model_validate(dict(storage=dict(data_dir=str(tmp_path/'data')),memory=dict(auto_enabled=False)))
         async with opened(monkeypatch,tmp_path,model,tools=[create_memory_tool()],settings=settings) as app:
             sid=await app.host.sessions.create_workspace('A',tmp_path)
@@ -116,8 +123,7 @@ def test_wiki_background_action_registers_real_task_without_claiming_saved(monke
             request=dict(action=action)
             if action=='organize':request.update(scope='workspace',page_ids=[p['page_id']])
             from test_memory_wiki_worker import finish
-            from test_memory_jobs import response
-            background=finish() if action=='organize' else response()
+            background=finish() if action=='organize' else extraction_response()
             model.replies=[call('memory',{'request':request}),AIMessage(content='已受理'),background]
             result=await app.host.runs.start(sid,[('user','整理记忆')])
             message,=feedback(result);assert message.status=='success'
@@ -223,4 +229,45 @@ def test_combined_reads_never_query_a_denied_scope(monkeypatch, tmp_path, action
             assert entries and {entry['scope'] for entry in entries} == {'workspace'}
             assert not opened_personal
 
+    asyncio.run(scenario())
+
+
+def test_history_reference_feedback_can_be_corrected_in_same_run(monkeypatch, tmp_path):
+    from langchain_core.messages import ToolMessage
+    from naiyue_test_agent.tools.history import create_history_tool
+    from test_memory_wiki_mutations import args
+
+    class UseHistoryReference(StreamingToolModel):
+        async def _next(self, messages):
+            if not self.replies:
+                history = next(message for message in reversed(messages)
+                               if isinstance(message, ToolMessage) and message.name == 'history')
+                reference = next(item['source_ref'] for item in json.loads(history.content)['items']
+                                 if item['type'] == 'human')
+                self.replies.extend([call('memory', {'request': reference_request(args()) |
+                    {'source_refs': [reference]}}), AIMessage(content='已记录')])
+            return await super()._next(messages)
+
+    async def scenario():
+        model = UseHistoryReference(replies=[
+            AIMessage(content='已了解'),
+            call('memory', {'request': reference_request(args()) | {'source_refs': ['bad-ref']}}),
+        ])
+        settings = AppSettings.model_validate({'storage': {'data_dir': str(tmp_path / 'data')},
+                                              'memory': {'auto_enabled': False}})
+        async with opened(monkeypatch, tmp_path, model, tools=[create_memory_tool(), create_history_tool()],
+                          settings=settings) as app:
+            source = await app.host.sessions.create_workspace('A', tmp_path)
+            await app.host.runs.start(source, [('user', '以后测试使用.venv')])
+            target = await app.host.sessions.create_workspace('A', tmp_path)
+            model.replies.append(call('history', {'action': 'read', 'session_id': source, 'limit': 2}))
+
+            # Choose the actual user source from the history tool call in the next model step.
+            result = await app.host.runs.start(target, [('user', '根据以前的历史记录约定')])
+            messages = feedback(result)
+            assert messages[0].status == 'error'
+            assert 'history' in messages[0].content
+            assert messages[-1].status == 'success'
+            store = app.host.sessions._persistence.storage
+            assert store.database.connection.execute('SELECT count(*) FROM naiyue_memories').fetchone()[0] == 1
     asyncio.run(scenario())

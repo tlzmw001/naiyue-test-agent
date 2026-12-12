@@ -61,8 +61,9 @@ def is_memory_action_spec(spec):
 
 
 def memory_action_contract(spec):
-    from .memory_wiki_actions import WikiMemoryToolInput
+    from .memory_wiki_actions import WikiMemoryToolInput, WikiMemoryReferenceInput
     if spec.tool.name!='memory' or not isinstance(spec.input_schema,type):return None
+    if issubclass(spec.input_schema,WikiMemoryReferenceInput):return 'memory_actions_v3'
     if issubclass(spec.input_schema,WikiMemoryToolInput):return 'memory_actions_v2'
     if issubclass(spec.input_schema,MemoryToolInput):return 'memory_actions_v1'
     return None

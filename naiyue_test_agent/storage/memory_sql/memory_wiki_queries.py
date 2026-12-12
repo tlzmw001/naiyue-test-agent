@@ -37,7 +37,7 @@ def members(c,scope,workspace_id,page_id,*,now,after=None,limit=50,include_candi
 
 def sources(c, identities):
     info=c.execute('SELECT format_version FROM naiyue_memory_info WHERE singleton=1').fetchone()
-    if info is None or info[0]!=5:raise MemoryReadError('memory_scope_mismatch')
+    if info is None or info[0]!=6:raise MemoryReadError('memory_scope_mismatch')
     if not identities:return []
     if len(identities)>50:raise MemoryReadError('memory_limit_invalid')
     result=[dict(r) for r in c.execute('SELECT * FROM naiyue_memory_sources WHERE (memory_id,memory_version) IN ('+

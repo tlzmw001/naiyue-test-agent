@@ -20,7 +20,7 @@ def test_default_host_opens_wiki_and_reopens(monkeypatch,tmp_path):
         for _ in range(2):
             async with build(monkeypatch,tmp_path/'sessions.sqlite',model,[create_memory_tool()],settings=settings) as app:
                 p=app.host.sessions._persistence
-                assert p.storage.database.connection.execute('SELECT format_version FROM naiyue_memory_info').fetchone()[0]==5
+                assert p.storage.database.connection.execute('SELECT format_version FROM naiyue_memory_info').fetchone()[0]==6
                 assert p._memory_jobs is not None
     asyncio.run(run())
     from naiyue_test_agent.storage.backup_schema import check_snapshot

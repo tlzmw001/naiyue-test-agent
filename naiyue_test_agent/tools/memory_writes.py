@@ -27,6 +27,26 @@ class MemorySource(BaseModel):
         return self
 
 
+class MemoryMessageSource(BaseModel):
+    model_config = ConfigDict(strict=True, extra='forbid')
+
+    session_id: str
+    thread_id: str
+    message_id: str
+    revision: int = Field(gt=0)
+    conversation_revision: int = Field(ge=0)
+    visible_ranges: list[list[int]] = Field(min_length=1, max_length=8)
+
+    @model_validator(mode='after')
+    def validate_ranges(self):
+        previous_end = 0
+        for pair in self.visible_ranges:
+            if len(pair) != 2 or not previous_end <= pair[0] < pair[1]:
+                raise ValueError('Invalid visible source range')
+            previous_end = pair[1]
+        return self
+
+
 class MemoryProposal(BaseModel):
     model_config = ConfigDict(strict=True, extra='forbid')
     kind: Kind

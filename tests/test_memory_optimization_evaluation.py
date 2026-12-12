@@ -1,4 +1,6 @@
 """Engineering evaluator does not mistake empty results or changed data for success."""
+from memory_wiki_helpers import extract, extraction_proposal
+
 import json
 import pytest
 from scripts.memory_evaluation_cases import write_report,load_cases
@@ -78,12 +80,11 @@ def test_fixture_hash_mismatch_is_rejected_before_execution(tmp_path):
 
 def test_missing_citable_id_fails_input_evaluation(monkeypatch):
     import asyncio
-    from langchain_core.messages import AIMessage
     from naiyue_test_agent.application.memory import memory_job_runner
     from naiyue_test_agent.model_access import ModelCatalog
     from scripts.memory_wiki_runtime_evaluation import background_case
-    from test_async_application import StreamingToolModel
-    from test_memory_batches import result
+    from test_memory_jobs import MemoryToolModel
+    from naiyue_test_agent.memory_settings import MemorySettings
     from test_memory_foreground_evaluation import wiki_case
     from memory_wiki_helpers import proposed
 
@@ -98,8 +99,8 @@ def test_missing_citable_id_fails_input_evaluation(monkeypatch):
         return material
 
     monkeypatch.setattr(memory_job_runner, 'build_batch', missing)
-    model = StreamingToolModel(replies=[AIMessage(content=json.dumps(result(proposals=[proposed()])))])
-    report = asyncio.run(background_case(wiki_case('W04', followup=False), ModelCatalog('A', {'A': model}), 'A'))
+    model = MemoryToolModel(replies=[extract([extraction_proposal(proposed())])])
+    report = asyncio.run(background_case(wiki_case('W04', followup=False), ModelCatalog('A', {'A': model}), 'A', MemorySettings(max_model_calls=1)))
     observed = report['observations']
     assert report['status'] == 'failed' and observed['overview_saved'] == observed['failures'] == 1
     assert observed['saved'] == 0 and observed['memories'] == observed['sources'] == []

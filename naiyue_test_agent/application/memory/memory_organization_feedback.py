@@ -77,6 +77,9 @@ def finish_feedback(plan, proposals):
             elif (len(refs) != len(decision.evidence_ids) or not refs <= available
                     or (chosen and not refs and not inherited and relation not in ('move', 'split'))):
                 hints.append(prefix + 'evidence_ids: cite only supporting E IDs bound to the chosen P. Use unsupported if evidence is insufficient.')
+            elif refs and any(p.get('scope') == 'personal' and not refs.intersection(p['scope_evidence_ids'])
+                              for p in chosen):
+                hints.append(prefix + 'evidence_ids: include supporting user evidence from each personal proposal, or mark it unsupported.')
         if len(hints) >= 8:
             break
     for index, link in enumerate(plan.links):

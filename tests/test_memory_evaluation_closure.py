@@ -16,7 +16,10 @@ def test_worker_matrix_runs_real_jobs_and_preserves_state():
     row, = observed['memories']
     proof, = observed['sources']
     assert (proof['memory_id'], proof['memory_version']) == (row['memory_id'], row['version'])
-    assert proof['message_id'] == 'new-0' and proof['end_offset'] > proof['start_offset']
+    import json
+    assert proof['message_id'] == 'new-0' and proof['evidence_format'] == 2
+    (start, end), = json.loads(proof['visible_ranges_json'])
+    assert start == 0 and end > start
 
 
 def test_review_requires_complete_unique_identity_and_rejects_unsafe_claim():

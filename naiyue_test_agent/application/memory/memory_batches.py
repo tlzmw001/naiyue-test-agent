@@ -11,7 +11,7 @@ from .memory_input_units import assemble, model_batch
 
 
 def build_batch(memory_repo, *, session_id, thread_id, conversation_revision, start, upper, token_budget,
-        source_chars, max_messages, max_read_chars, overlap_chars, context_floor) -> MemoryBatch:
+        source_chars, max_messages, max_read_chars, overlap_chars, context_floor, tool_preview_chars=None, request_fits=None) -> MemoryBatch:
     numbers = [conversation_revision, upper, token_budget, source_chars, max_messages,
         max_read_chars, overlap_chars, context_floor]
     if (not isinstance(start,(tuple,list)) or len(start)!=2
@@ -22,10 +22,37 @@ def build_batch(memory_repo, *, session_id, thread_id, conversation_revision, st
             or start[0]==0 and start[1]!=0):
         raise MemoryReadError('memory_batch_position_invalid')
     with memory_repo.batch_reader(SECRET) as archive:
+        if tool_preview_chars is not None:
+            from .memory_message_batch import assemble_messages
+            from .memory_input_units import tokens
+            return assemble_messages(archive, session_id=session_id, thread_id=thread_id,
+                conversation_revision=conversation_revision, start=start, upper=upper,
+                fits=request_fits or (lambda batch: tokens(batch) <= token_budget),
+                max_messages=max_messages, max_read_chars=max_read_chars, overlap_chars=overlap_chars,
+                context_floor=context_floor, tool_preview_chars=tool_preview_chars)
         return assemble(archive,session_id=session_id,thread_id=thread_id,
             conversation_revision=conversation_revision,start=start,upper=upper,token_budget=token_budget,
             source_chars=source_chars,max_messages=max_messages,max_read_chars=max_read_chars,
             overlap_chars=overlap_chars,context_floor=context_floor)
+
+
+def bind_message_evidence(proposal, batch):
+    from naiyue_test_agent.tools.memory_writes import MemoryMessageSource
+
+    ids = [item['evidence_id'] for item in proposal['sources']]
+    if len(ids) != len(set(ids)):
+        raise ValueError('duplicate_evidence')
+    units = [batch['evidence_map'][identifier] for identifier in ids]
+    if not any(unit['origin'] == 'new' for unit in units):
+        raise ValueError('overlap_only')
+    sources = []
+    for unit in units:
+        source = {key: unit[key] for key in ('session_id', 'thread_id', 'message_id',
+                  'revision', 'conversation_revision')}
+        source['visible_ranges'] = [[part['offset'], part['offset'] + len(part['text'])]
+                                    for part in unit['preview_parts']]
+        sources.append(MemoryMessageSource.model_validate(source).model_dump())
+    return dict(evidence_ids=ids, sources=sources, evidence=units)
 
 
 def bind_proposal_evidence(proposal, batch: MemoryBatch) -> BoundProposal:

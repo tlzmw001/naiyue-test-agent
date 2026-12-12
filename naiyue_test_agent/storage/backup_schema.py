@@ -7,7 +7,7 @@ from uuid import UUID
 
 
 CURRENT_SCHEMA = 25
-SUPPORTED_SCHEMAS = frozenset(range(4, 27))
+SUPPORTED_SCHEMAS = frozenset(range(4, 28))
 
 
 def read_schema_version(connection):
@@ -69,7 +69,7 @@ def check_snapshot(path):
             if version>=26:
                 from .memory_sql.memory_wiki_schema import check as wiki_check
                 connection.row_factory=sqlite3.Row
-                try:wiki_check(connection)
+                try:wiki_check(connection, format_version=5 if version == 26 else 6)
                 finally:connection.row_factory=None
             else:check(connection, version=4 if version >= 25 else 3 if version >= 24 else 2 if version >= 16 else 1)
         if version >= 16:

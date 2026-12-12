@@ -9,13 +9,14 @@ from langchain_core.messages import AIMessage
 from test_async_application import StreamingToolModel, call
 from test_memory_tool import opened, feedback
 from test_memory_wiki_mutations import args
+from test_memory_wiki_tools import reference_request
 
 
 def test_real_write_keeps_history_lock_from_source_save_through_mutation_and_reopen(monkeypatch, tmp_path):
     async def scenario():
         from naiyue_test_agent.application.sessions import session_persistence
         text = '以后测试使用.venv'
-        model = StreamingToolModel(replies=[call('memory', {'request': args(sources=[dict(current_user=True,quote=text)])}), AIMessage(content='saved')])
+        model = StreamingToolModel(replies=[call('memory', {'request': reference_request(args())}), AIMessage(content='saved')])
         observed = []
         async with opened(monkeypatch, tmp_path, model) as app:
             sid = await app.host.sessions.create_workspace('A', tmp_path)
@@ -59,7 +60,7 @@ def test_source_save_failure_rejects_memory_write_but_preserves_root_finish(monk
     async def scenario():
         from naiyue_test_agent.application.sessions import session_persistence
         text = '以后测试使用.venv'
-        model = StreamingToolModel(replies=[call('memory', {'request': args(sources=[dict(current_user=True,quote=text)])}), AIMessage(content='write failed')])
+        model = StreamingToolModel(replies=[call('memory', {'request': reference_request(args())}), AIMessage(content='write failed')])
         failures = []
         collect = session_persistence.collect_chat_updates
         async def fail_sources(*args, **kwargs):
@@ -85,7 +86,7 @@ def test_source_save_failure_rejects_memory_write_but_preserves_root_finish(monk
 def test_close_and_cancel_drain_started_memory_io_before_unlocking_or_closing(monkeypatch, tmp_path, cancel):
     async def scenario():
         text = '以后测试使用.venv'
-        model = StreamingToolModel(replies=[call('memory', {'request': args(sources=[dict(current_user=True,quote=text)])}), AIMessage(content='saved')])
+        model = StreamingToolModel(replies=[call('memory', {'request': reference_request(args())}), AIMessage(content='saved')])
         entered, closing_started = asyncio.Event(), asyncio.Event()
         release, finished = Event(), Event()
         async with opened(monkeypatch, tmp_path, model) as app:

@@ -5,16 +5,16 @@ import json
 import time
 from pathlib import Path
 import pytest
-from langchain_core.messages import AIMessage,HumanMessage
-from test_memory_batches import archive, save, batch, result
+from langchain_core.messages import HumanMessage
+from test_memory_batches import archive, save, batch
 from memory_wiki_helpers import proposed
 from test_memory_job_runner import fixture
-from test_async_application import StreamingToolModel
-from test_memory_wiki_worker import finish, read
+from test_memory_jobs import MemoryToolModel
+from memory_wiki_helpers import extract, extraction_proposal, review_read, review_plan
 from naiyue_test_agent.application.memory.memory_wiki_protocol import bind_extraction
 from naiyue_test_agent.application.memory.memory_job_runner import drive
 
-# S6 versions the action contract; the frozen S3 matrix remains historical evidence.
+# Keep the frozen S6 inputs and assert the S8 write and expiry contract.
 PATH=Path(__file__).parent/'data/memory_optimization/comparison_s6.json'
 assert hashlib.sha256(PATH.read_bytes()).hexdigest()==json.loads(PATH.with_name('comparison_s6_protocol.json').read_text())['fixtures_sha256']
 DATA=json.loads(PATH.read_text())
@@ -30,7 +30,7 @@ def test_fixed_comparison_decisions(case, archive, tmp_path):
     async def run():
         now = time.time()
         archive.memory.prepare_wiki(now=now)
-        service, job, _ = fixture(archive, tmp_path, StreamingToolModel(replies=[]))
+        service, job, _ = fixture(archive, tmp_path, MemoryToolModel(replies=[]), max_model_calls=3)
         try:
             first = None
             if case['old_body']:
@@ -48,29 +48,25 @@ def test_fixed_comparison_decisions(case, archive, tmp_path):
             eid = next(u['evidence_id'] for u in batch(archive)['units'] if u['message_id'] == 'new')
             proposal = extraction(text, eid)
             relation = case['relation']
-            if relation == 'supplement' and case['confirmation'] == 'whole':
-                relation = 'confirm'
-            decision = dict(proposal_ids=['P1'], relation=relation, confirmation_scope=case['confirmation'])
-            replies = [AIMessage(content=json.dumps(result(proposals=[proposal])))]
+            replies = [extract([extraction_proposal(proposal)])]
             expired = case['id'] == 'expired_partial'
             if first:
                 replies.extend([
-                    read(dict(action='list_pages')),
-                    read(dict(action='read_page', page_id=first['page_id'])),
+                    review_read(action='list_pages'),
+                    review_read(action='read_page', page_id=first['page_id']),
                 ])
-                decision.update(old_refs=['O1'], target_old_ref='O1')
-                if relation != 'duplicate':
-                    decision['evidence_ids'] = [eid]
-            if relation == 'correction':
-                decision['proposal'] = bind_extraction(proposal, batch(archive), 1)['proposal']
-            # Unlike the legacy comparison result, expired pages cannot yield an O reference.
             if not expired:
-                replies.append(finish(decisions=[decision]))
+                if relation == 'correction':
+                    replies.append(review_plan(dict(action='UPDATE', p='P1', old='O1', body=text)))
+                else:
+                    replies.append(review_plan())
+            if expired:
+                replies.append(review_plan(dict(action='UPDATE', p='P1', old='O1', body=text)))
             expected_calls = len(replies)
             job.model.replies = replies
             job.upper = 2 if first else 1
             await drive(service, job)
-            assert job.saved == (0 if expired else case['expected_writes'])
+            assert job.saved == int(relation == 'correction' and not case['expected_failed'])
             assert job.failed == (1 if expired else case['expected_failed'])
             assert job.overview_saved == 1 and len(job.model.seen) == expected_calls
             assert not job.model.replies
@@ -79,8 +75,8 @@ def test_fixed_comparison_decisions(case, archive, tmp_path):
             if first:
                 row, = rows
                 assert row['memory_id'] == first['memory_id']
-                assert row['version'] == (1 if expired else case['expected_version'])
-                assert (row['expires_at'] > first['expires_at']) is case['renewed']
+                assert row['version'] == 1 + job.saved
+                assert row['expires_at'] == first['expires_at']
                 if relation != 'correction' or case['expected_failed']:
                     assert row['body'] == case['old_body']
                 else:
@@ -91,6 +87,7 @@ def test_fixed_comparison_decisions(case, archive, tmp_path):
                 if expired:
                     assert row['expires_at'] < now
                     assert 'wiki_organization_failed' in job.skipped
+                    assert json.loads(job.model.seen[-1][-1].content)['code'] == 'memory_page_not_discovered'
         finally:
             service.memory.close()
     asyncio.run(run())

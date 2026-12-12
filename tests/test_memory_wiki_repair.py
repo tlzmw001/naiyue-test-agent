@@ -1,4 +1,4 @@
-"""One pre-write correction across the production Wiki read/finish loop."""
+"""Native review correction and explicit maintenance plan validation."""
 import asyncio
 import json
 
@@ -6,61 +6,88 @@ import pytest
 from langchain_core.messages import AIMessage
 from naiyue_test_agent.application.memory.memory_job_runner import drive
 from test_memory_batches import archive
-from test_memory_proposal_comparison import _wiki_add, _wiki_extract, _wiki_worker_case
-from test_memory_wiki_worker import msg
+from test_memory_proposal_comparison import _wiki_worker_case
+from test_memory_background_agents import PROPOSAL
+from test_async_application import call
+from test_memory_jobs import extraction_response
+from naiyue_test_agent.model_access import MODEL_LIMITS_METADATA_KEY
 
 
-@pytest.mark.parametrize(('changes', 'field'), [
-    ({'destination': None}, 'destination'),
-    ({'destination': 'N404'}, 'destination'),
-    ({'proposal_ids': []}, 'proposal_ids'),
-    ({'proposal_ids': ['P1','P1']}, 'proposal_ids'),
-    ({'evidence_ids': ['E404']}, 'evidence_ids'),
-    ({'relation': 'supplement'}, 'target_old_ref'),
-    ({'relation': 'correction'}, 'proposal'),
+def stage_worker(archive, tmp_path, replies, max_calls=10):
+    service, job, events = _wiki_worker_case(archive, tmp_path, replies)
+    job.model.metadata = {MODEL_LIMITS_METADATA_KEY: {
+        'context_window_tokens': 32000, 'max_output_tokens': 4096}}
+    service.settings = service.settings.model_copy(update={'max_model_calls':max_calls})
+    return service, job, events
+
+
+ADD = dict(action='ADD', p='P1', page={'new_title':'测试规则'})
+
+
+def directory():
+    return call('memory', {'action':'list_pages'}, 'dir')
+
+
+def submit(changes, identity='submit'):
+    return call('submit_changes', {'changes':changes}, identity)
+
+
+@pytest.mark.parametrize(('changes', 'code'), [
+    ({'page': None}, 'memory_review_action_invalid'),
+    ({'page': 'f'*32}, 'memory_read_incomplete'),
+    ({'p': []}, 'memory_review_action_invalid'),
+    ({'p': 'P9'}, 'memory_proposal_invalid'),
+    ({'evidence_ids': ['E404']}, 'memory_evidence_id_invalid'),
+    ({'action': 'UPDATE', 'old': 'O9', 'body': '有效正文', 'page': None}, 'memory_review_action_invalid'),
+    ({'action': 'DELETE', 'old': 'O9', 'page': None}, 'memory_review_action_invalid'),
 ])
-def test_finish_parameter_correction_commits_once(archive, tmp_path, changes, field):
+def test_finish_parameter_correction_commits_once(archive, tmp_path, changes, code):
     async def run():
-        directory, correct = _wiki_add()
-        first = json.loads(correct.content)
-        first['result']['decisions'][0].update(changes)
-        service, job, _ = _wiki_worker_case(archive, tmp_path, [_wiki_extract(), directory, msg(first), correct])
+        overview = dict(goal='验证本地环境', progress='已读取配置', blockers='', next_step='核对运行结果')
+        service, job, _ = stage_worker(archive, tmp_path, [
+            extraction_response(overview=overview, proposals=[PROPOSAL]), directory(),
+            submit([dict(ADD, **changes)], 'wrong'), submit([ADD])])
         try:
             await drive(service, job)
             assert (job.result_status, job.overview_saved, job.saved, job.failed) == ('completed', 1, 1, 0)
             assert len(job.model.seen) == 4 and not job.model.replies
-            feedback = json.loads(job.model.seen[-1][-1].content)['parameter_feedback']
-            assert field in str(feedback)
+            initial, after_read, after_error = job.model.seen[1:]
+            assert json.loads(initial[1].content)['overview'] == overview
+            assert after_read[:len(initial)] == initial and after_error[:len(after_read)] == after_read
+            assert after_read[-1].tool_call_id == 'dir' and json.loads(after_read[-1].content)['complete']
+            assert after_error[-1].tool_call_id == 'wrong'
+            assert json.loads(after_error[-1].content)['issues'][0]['code'] == code
             assert archive.database.connection.execute('SELECT count(*) FROM naiyue_memories').fetchone()[0] == 1
         finally:
             service.memory.close()
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('invalid', [
-    AIMessage(content='{broken PRIVATE_VALUE'),
-    msg({'result':{'step':'read','requests':[{'action':'read_page'}]}}),
-    msg({'result':{'step':'UNKNOWN_PRIVATE_VALUE'}}),
+@pytest.mark.parametrize(('invalid','code'), [
+    (AIMessage(content='', invalid_tool_calls=[dict(type='invalid_tool_call', name='memory',
+         id='bad',args='{broken PRIVATE_VALUE',error='invalid')]), 'memory_tool_arguments_invalid'),
+    (call('memory', {'action':'read_page'}, 'bad'), 'memory_read_arguments_invalid'),
+    (call('memory', {'action':'UNKNOWN_PRIVATE_VALUE'}, 'bad'), 'memory_read_arguments_invalid'),
 ])
-def test_bad_syntax_or_step_can_be_resubmitted_before_reads(archive, tmp_path, invalid):
+def test_bad_syntax_or_step_can_be_resubmitted_before_reads(archive, tmp_path, invalid, code):
     async def run():
-        service, job, _ = _wiki_worker_case(archive, tmp_path, [_wiki_extract(), invalid, *_wiki_add()])
+        service, job, _ = stage_worker(archive, tmp_path, [
+            extraction_response(proposals=[PROPOSAL]), invalid, directory(), submit([ADD])])
         try:
             await drive(service, job)
             assert (job.saved, job.failed, job.overview_saved) == (1, 0, 1)
-            feedback = job.model.seen[2][-1].content
-            assert 'parameter_feedback' in feedback and 'PRIVATE_VALUE' not in feedback
+            feedback = job.model.seen[2][-1]
+            assert feedback.tool_call_id == 'bad'
+            assert json.loads(feedback.content)['code'] == code and 'PRIVATE_VALUE' not in feedback.content
         finally:
             service.memory.close()
     asyncio.run(run())
 
 
-def test_read_and_finish_share_correction_allowance(archive, tmp_path):
+def test_read_and_finish_share_stage_call_limit(archive, tmp_path):
     async def run():
-        directory, correct = _wiki_add()
-        bad = json.loads(correct.content)
-        del bad['result']['decisions'][0]['destination']
-        service, job, _ = _wiki_worker_case(archive, tmp_path, [_wiki_extract(), msg({}), directory, msg(bad)])
+        service, job, _ = stage_worker(archive, tmp_path, [extraction_response(proposals=[PROPOSAL]),
+            call('memory', {}, 'bad'), directory(), submit([dict(ADD, page=None)])], max_calls=3)
         try:
             await drive(service, job)
             assert len(job.model.seen) == 4 and not job.model.replies
@@ -73,11 +100,11 @@ def test_read_and_finish_share_correction_allowance(archive, tmp_path):
 @pytest.mark.parametrize('invalid', [
     AIMessage(content='{}', response_metadata={'finish_reason':'length'}),
     AIMessage(content='{}', additional_kwargs={'refusal':'declined'}),
-    AIMessage(content='{"result": {}, "result": {}}'),
+    call('submit_changes', {'changes':[]}, ''),
 ])
 def test_refused_truncated_or_ambiguous_output_is_terminal(archive, tmp_path, invalid):
     async def run():
-        service, job, _ = _wiki_worker_case(archive, tmp_path, [_wiki_extract(),invalid])
+        service, job, _ = stage_worker(archive, tmp_path, [extraction_response(proposals=[PROPOSAL]),invalid])
         try:
             await drive(service, job)
             assert len(job.model.seen) == 2 and job.saved == 0 and job.failed == job.overview_saved == 1

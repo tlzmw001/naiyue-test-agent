@@ -43,7 +43,17 @@ def _fits(result, settings):
     return len(text.encode())<=settings.max_output_bytes and max((len(text.encode())+2)//3,count_tokens_approximately([SystemMessage(content=text)]))<=settings.max_output_tokens
 
 
-def _fit_record(result, item, settings):
+def _fit_record(result, item, settings, *, source_key=None):
+    from naiyue_test_agent.contracts.memory_source_refs import encode_source_ref, MAX_REFERENCE_LENGTH
+
+    def update_reference():
+        item.pop('source_ref', None)
+        if source_key and item.get('content'):
+            reference = encode_source_ref(*source_key, item)
+            if len(reference) <= MAX_REFERENCE_LENGTH:
+                item['source_ref'] = reference
+
+    update_reference()
     result['items'].append(item)
     if _fits(result,settings):
         return True
@@ -53,6 +63,7 @@ def _fit_record(result, item, settings):
     while item.get('content') and not _fits(result,settings):
         item['content'] = item['content'][:len(item['content']) // 2]
         projection.finish_record(item)
+        update_reference()
     if not _fits(result,settings) or (item.get('text_chars') and not item.get('content')):
         _fail('history_output_budget')
     return True
@@ -157,12 +168,18 @@ def _messages(connection, source, request, settings, count):
         if request['offset'] > row['text_chars']:
             _fail('history_invalid_offset')
         item = projection.public_record(row, coverage['conversation_revision'])
-        _fit_record(result, item, settings)
+        _fit_record(result, item, settings, source_key=(target['project_id'], target['session_id'], thread))
         result['has_more'] = not item['complete']
         # has_more is encoded too, including at the exact output budget boundary.
         if not _fits(result,settings):
             item['content'] = item['content'][:-1]
             projection.finish_record(item)
+            if 'source_ref' in item:
+                from naiyue_test_agent.contracts.memory_source_refs import encode_source_ref
+                if item['content']:
+                    item['source_ref'] = encode_source_ref(target['project_id'], target['session_id'], thread, item)
+                else:
+                    item.pop('source_ref')
         return result
     search = request['action'] == 'search'
     terms = tuple(dict.fromkeys(request['query'].split())) if search else ()
@@ -175,7 +192,7 @@ def _messages(connection, source, request, settings, count):
             'upper': coverage['upper'], 'before': row['sequence']}) if i + 1 < len(rows) else None)
         if row['matched']:
             item = projection.public_record(row, coverage['conversation_revision'])
-            if not _fit_record(result, item, settings):
+            if not _fit_record(result, item, settings, source_key=(target['project_id'], target['session_id'], thread)):
                 result.update(has_more=True, next_cursor=old_cursor, scanned=old_scanned)
                 break
             if len(result['items']) == count:

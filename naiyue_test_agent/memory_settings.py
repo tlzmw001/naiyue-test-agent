@@ -25,6 +25,8 @@ class MemorySettings(BaseModel):
     max_output_tokens: int = Field(default=4096, gt=0, le=32000)
     overview_chars: int = Field(default=1200, gt=0, le=1200)
     max_proposals: int = Field(default=8, ge=0, le=8)
+    max_model_calls: int = Field(default=10, gt=0)
+
     max_batches: int = Field(default=3, gt=0, le=10)
     task_timeout_seconds: int = Field(default=300, gt=0, le=3600)
     max_pending_tasks: int = Field(default=32, gt=0, le=256)
@@ -43,6 +45,7 @@ class MemorySettings(BaseModel):
     read_chunk_chars: int = Field(default=4096,gt=0)
     batch_max_messages: int = Field(default=128, ge=1, le=1024)
     batch_read_chars: int = Field(default=65536, ge=1024, le=262144)
+    tool_preview_chars: int = Field(default=2000, ge=128, le=8192)
     batch_overlap_chars: int = Field(default=600, ge=0, le=8192)
     max_output_bytes: int = Field(default=16384, ge=4096)
     source_limit: int = Field(default=3, gt=0, le=8)

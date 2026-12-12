@@ -6,7 +6,7 @@
 
 ## Spec143BO-S1 Wiki 存储组件（正式启动切换待 S6）
 
-`MemoryRepo.prepare_wiki` 在既有 `Database.lock` 下验证并准备单库格式；项目备份在该锁内、写事务开始前通过既有备份器完成，之后同线程重入 RLock 开一个 `Database.transaction(write=True)`。个人库沿既有 `BEGIN IMMEDIATE`＋独立只读连接备份规则执行，不改变 DELETE/FULL。此入口当前只由隔离库测试调用，未注册至默认启动或模型工具。
+`MemoryRepo.prepare_wiki` 在既有 `Database.lock` 下验证并准备单库格式；项目备份在该锁内、写事务开始前通过既有备份器完成，之后同线程重入 RLock 开一个 `Database.transaction(write=True)`。多个进程可共享个人库。个人库先取得 SQLite 的 `BEGIN IMMEDIATE` 写锁，再读取和校验格式；只有持锁者确认仍需升级时才用独立只读连接备份并迁移。Wiki 启动准备和测试库使用此入口。 前台消息来源引用解析使用现有会话 history_lock 下的项目库短读，读事务结束后才进入 Wiki 来源和目标库事务。审批材料只保存所绑定的消息身份和内容摘要，审批等待期间没有这一步的库锁。
 
 `wiki_edit` 与 Wiki 查询只持单个 DB 锁；`WikiWriter.apply` 在该已存在事务内使用 SQL savepoint，不再开启 Database 事务、不取得 D1、不开其他库、不调用应用或模型。跨库链接快照必须由上层在合法读取后传入，读取投影仍由 S2 再过滤；无跨库写事务。未来接入 MemoryAccess 时仍沿既有 S1→D1→DB 顺序，不能从此 DB 临界区回取 D1。显式迁移须在原所有者独占且没有其他运行消费者时执行，关闭等该锁释放。
 
@@ -17,6 +17,8 @@ S2-3 写入先完成既有会话历史锁中的必要来源保存，再进入 `q
 ## Spec143BO-S3 后台读取与组织提交
 
 B的模型调用只在既有异步槽位内运行，不持D1或DB锁；Ledger.read通过run_blocking在D1内逐个短库事务读取，随后释放全部锁再等待下一次模型调用。commit_group固定D1→源project/chats DB→目标personal DB（workspace同库只开一次），WikiWriter.snapshot借用当前事务连接，不嵌套Database.transaction；Staged只在该线程/事务内收集数据，最终一次apply，不反向取D1。无新增锁、跨模型IO锁或跨scope写事务；原_commit屏蔽必要保存取消并排空，再按实际成功记录数结算。读取账本为任务局部数据，非全局缓存；任务受理/停止注册表仍由同一event loop管理。
+
+S8 的 `Review.fetch` 沿用 D1 再进入单个库的短查询。读整页可连续取得多段结果，每段及最终快照均检查库代际和目录版本。释放 D1 后才试算下一轮请求及公布账本。提交预检与执行分别走 D1、源库、目标库的既有顺序，各自在事务内检查快照。写入借用当前事务的 `WikiWriter.apply`。模型调用和参数纠正期间没有 D1 或数据库锁。
 
 ## Spec143 S10.1/S10.2 显式更新、维护与离线运维
 

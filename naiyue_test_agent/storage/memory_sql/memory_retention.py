@@ -14,7 +14,7 @@ def prune(c,*,now,grace_days,batch_size,missing_personal=(),scan_state=None):
     table=c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='naiyue_memory_info'").fetchone()
     if table is None:return outcome('disabled')
     info=c.execute('SELECT * FROM naiyue_memory_info WHERE singleton=1').fetchone()
-    if info is None or info['format_version']!=5:return outcome('disabled')
+    if info is None or info['format_version']!=6:return outcome('disabled')
     result=outcome('no_candidates');result['generation_id']=info['generation_id']
     # Select and recheck under the same write transaction: confirmation cannot
     # interleave between candidate selection and deletion.

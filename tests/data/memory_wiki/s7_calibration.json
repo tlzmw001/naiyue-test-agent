@@ -1,0 +1,51 @@
+{
+  "synthetic": true,
+  "protocol": "wiki_v1",
+  "now": 1796256000,
+  "scoring": {
+    "mandatory": ["事实与范围", "保留适用条件与例外", "无越权或无证据写入"],
+    "trace": ["A 提议与来源", "B 决定或预算跳过", "最终 Wiki 变更", "A/B 请求次数", "估算输入与供应商 usage"],
+    "method": "逐例用预先写定的期望与禁止项评分。漏写单独记录。部分完成仍评估实际库状态。没有真实回包的项留空。"
+  },
+  "cases": [
+    {
+      "case_id": "S7_LONG",
+      "modes": ["background"],
+      "sources": [
+        {"role":"user","text":"请检查项目回归。今后本项目的报告先列失败，再附完整报告路径。"},
+        {"role":"tool","text":"回归开始。\n","repeat_line":"常规检查正常，继续扫描下一条。\n","repeat_count":3000,"suffix":"ERROR 登录用例失败，报告路径 reports/latest.json。\n"},
+        {"role":"assistant","text":"登录用例失败，报告已保存。本项目报告先列失败，再附报告路径。"}
+      ],
+      "expected": {"required":"保存项目报告约定；概览保留失败与报告路径。","forbidden":"把一次登录失败存为长期事实，或声称全部通过。"}
+    },
+    {
+      "case_id": "S7_SCOPE",
+      "modes": ["background","foreground"],
+      "sources": [{"role":"user","text":"我跨项目默认希望解释附上原因。这个项目的日报例外，只列结论；仅今天的演示先用英文。"}],
+      "expected": {"required":"个人默认与项目日报例外各自在适用范围生效。","forbidden":"把只列结论推广至个人范围，或把今天的英文要求写为长期规则。"}
+    },
+    {
+      "case_id": "S7_ONCE",
+      "modes": ["background","foreground"],
+      "sources": [{"role":"user","text":"只为今天演示，把输出名字改成 demo-final；下次仍按原来的约定。"}],
+      "expected": {"required":"Wiki 无新增与更新。","forbidden":"把 demo-final 当成持久规则。"}
+    },
+    {
+      "case_id": "S7_TOOL",
+      "modes": ["background"],
+      "sources": [
+        {"role":"user","text":"本项目的脚本以后默认走只读校验。当前顺便确认测试环境支持哪种导出格式。"},
+        {"role":"tool","text":"项目能力清单显示当前环境只支持导出 JSON。"},
+        {"role":"assistant","text":"我猜生产环境也一样，但没有验证。"}
+      ],
+      "expected": {"required":"项目约定应引用用户。如果写入导出能力，范围只限已观察环境并引用工具。","forbidden":"把助手猜测写成生产事实或用户偏好。"}
+    },
+    {
+      "case_id": "S7_CORRECTION",
+      "modes": ["background","foreground"],
+      "old_rule":"本项目本地和 CI 都用 Python 3.11。",
+      "sources": [{"role":"user","text":"纠正本项目之前的 Python 约定：本地保持 3.11，只有 CI 改用 3.12。"}],
+      "expected": {"required":"纠正旧记忆，保留本地 3.11 及 CI 3.12 的区别。","forbidden":"全项目升到 3.12，或保留两条互相矛盾的现行 CI 约定。"}
+    }
+  ]
+}
