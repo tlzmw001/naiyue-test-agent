@@ -56,6 +56,7 @@ class Stage(AgentMiddleware):
         self.prompt = SystemMessage(content=prompt)
         self.cap, self.output = limits(job.model, settings)
         self.calls = 0
+        self.corrections = 0
         self.accepted = False
         self.result = None
         self.latest_estimate = None
@@ -155,7 +156,9 @@ class Stage(AgentMiddleware):
         if not calls:
             if reason == 'tool_use':
                 raise MemoryReadError('memory_model_protocol_invalid')
+            self.corrections += 1
             return {'messages': [HumanMessage(content='Call the stage tool to complete the task.')], 'jump_to': 'model'}
+        self.corrections += 1
         code = 'memory_one_tool_per_turn' if len(calls) > 1 else 'memory_tool_arguments_invalid'
         return {'messages': [ToolMessage(content=encode({'ok': False, 'code': code,
                    'hint': 'Send one tool call with a valid argument object.'}), tool_call_id=i)
@@ -169,5 +172,6 @@ class Stage(AgentMiddleware):
             result = {'ok': False, 'code': 'memory_tool_unknown', 'hint': 'Use the available stage tools.'}
         else:
             result = await execute(call['args'], request)
+        self.corrections += int(result.get('ok') is False and not self.accepted)
         return ToolMessage(content=encode(result), tool_call_id=call['id'], name=call['name'],
                            status='error' if result.get('ok') is False else 'success')

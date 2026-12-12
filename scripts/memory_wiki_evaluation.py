@@ -19,6 +19,9 @@ S7_SPLIT = 's7-calibration'
 S8_HOLDOUT = 's8-holdout'
 S8_FIXTURES = DATA / 's8_holdout.json'
 S8_SHA256 = '2bc8ac4a53a0d3f4073bfb26e7793584c49449642d1871a38e37b28234be6529'
+S86_SPLIT = 's86-holdout'
+S86_FIXTURES = DATA / 's86_holdout.json'
+S86_SHA256 = 'fb2436ea39409d0d1e359b2a203286d10d8c8e80d3e7688f12852a366025ce85'
 S7_FIXTURES = DATA / 's7_calibration.json'
 S7_SHA256 = 'ff64f053d8f139cfa39d3fa69c6e70eac3a0a01c8b9c9af5272b0bfca854648e'
 TOPICS = {'collaboration', 'working_agreements', 'stable_knowledge'}
@@ -86,7 +89,7 @@ def _load_calibration(split, fixtures, expected_hash):
             old_pages = [dict(title='Python 约定', body=case['old_rule'])]
         for index, old in enumerate(old_pages, 1):
             page_id = f'P{index}'
-            pages.append(dict(page_id=page_id, scope='workspace', topic='working_agreements', title=old['title']))
+            pages.append(dict(page_id=page_id, scope='workspace', topic=old.get('topic', 'working_agreements'), title=old['title']))
             memories.append(dict(page_id=page_id, version=1, body=old['body'], status='active',
                                  evidence_at=now-86400*7, expires_at=now+86400*23))
         sources = []
@@ -105,6 +108,8 @@ def selected_cases(split):
         return load_s7_suite()
     if split == S8_HOLDOUT:
         return _load_calibration(S8_HOLDOUT, S8_FIXTURES, S8_SHA256)
+    if split == S86_SPLIT:
+        return _load_calibration(S86_SPLIT, S86_FIXTURES, S86_SHA256)
     return [case for case in load_suite()[0] if case['split'] == split]
 
 
@@ -120,13 +125,13 @@ def provenance(split=None):
             digest.update(name.encode())
             digest.update(hashlib.sha256(path.read_bytes()).digest())
             count += 1
-    return dict(fixtures_sha256=_hash({S7_SPLIT: S7_FIXTURES, S8_HOLDOUT: S8_FIXTURES}.get(split, DATA / 'fixtures.json')),
+    return dict(fixtures_sha256=_hash({S7_SPLIT: S7_FIXTURES, S8_HOLDOUT: S8_FIXTURES, S86_SPLIT: S86_FIXTURES}.get(split, DATA / 'fixtures.json')),
                 protocol_sha256=_hash(DATA / 'protocol.json'),
                 driver_sha256=_hash(Path(__file__)), source_sha256=digest.hexdigest(), source_files=count)
 
 
 def plan(split):
-    if split not in (*SPLITS, S7_SPLIT, S8_HOLDOUT):
+    if split not in (*SPLITS, S7_SPLIT, S8_HOLDOUT, S86_SPLIT):
         raise ValueError('split_invalid')
     protocol = json.loads((DATA / 'protocol.json').read_text())
     selected = selected_cases(split)
@@ -166,7 +171,7 @@ def validate_report(report):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--mode', choices=('plan', 'offline', 'background', 'foreground'), required=True)
-    parser.add_argument('--split', choices=(*SPLITS, S7_SPLIT, S8_HOLDOUT), required=True)
+    parser.add_argument('--split', choices=(*SPLITS, S7_SPLIT, S8_HOLDOUT, S86_SPLIT), required=True)
     parser.add_argument('--output-dir', type=Path, required=True)
     parser.add_argument('--report', type=Path, help='Optional existing report to validate offline')
     parser.add_argument('--config',type=Path)

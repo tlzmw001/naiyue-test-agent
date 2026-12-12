@@ -127,7 +127,7 @@ async def _prepare(service, job, upper, extraction):
     return batch, messages, coverage, shrink
 
 
-async def _commit(job, counter, call, *args, **kwargs):
+async def _commit(job, counter, call, *args, on_commit=None, **kwargs):
     # Shield the actual operation so cancellation cannot hide a confirmed successful save.
     pending = asyncio.create_task(run_blocking(call, *args, **kwargs))
     try:
@@ -137,6 +137,8 @@ async def _commit(job, counter, call, *args, **kwargs):
             result=pending.result()
             increment=result if counter=='saved' and type(result) is int else 1
             setattr(job, counter, getattr(job, counter) + increment)
+            if on_commit is not None:
+                on_commit(result)
 
 
 def _failure(job, diagnostic, error, *, stage='job', proposal_index=0):
@@ -147,6 +149,13 @@ def _failure(job, diagnostic, error, *, stage='job', proposal_index=0):
     detail = getattr(error, '_diagnostic_reason', None) if reason == 'memory_proposal_invalid' else None
     safe_log(logger.error, '%s task_id=%s batch=%s stage=%s proposal_index=%s error_type=%s reason=%s detail=%s',
         diagnostic, job.task_id, job.batches, stage, proposal_index, job.error_type, reason, detail)
+
+
+def _record_extraction(job, extraction, counts):
+    job.diagnostics.update({f'extraction_{key}': value for key, value in counts.items()})
+    job.diagnostics.update(dict(model_calls=extraction.calls, corrections=extraction.corrections))
+    safe_log(logger.info, 'memory_extraction_outcome task_id=%s batch=%s calls=%s corrections=%s counts=%s',
+             job.task_id, job.batches, extraction.calls, extraction.corrections, counts)
 
 
 async def _batch(service, job):
@@ -172,12 +181,15 @@ async def _batch(service, job):
                 job.start = tuple(batch['next_position'])
                 return
             stage = 'extract'
+            counts = {}
             try:
                 overview, proposals, incomplete = await extraction.extract(batch, messages, shrink)
+                counts = extraction.proposal_counts
             finally:
                 # A rejected retry still defines which slice was attempted.
                 batch = extraction.batch
                 job.skipped.extend(batch['skipped'])
+                _record_extraction(job, extraction, counts)
             if incomplete:
                 _failure(job, 'memory_extraction_incomplete', MemoryReadError('memory_extraction_incomplete'), stage=stage)
                 job.skipped.append('memory_extraction_incomplete')
@@ -312,6 +324,6 @@ async def drive(service, job):
             job.skipped.append(f'unprocessed:{job.start[0]}:{job.start[1]}:{job.upper}')
         service._terminal(job, result, termination)
         safe_log(logger.info, 'memory_job_finished task_id=%s result_status=%s termination=%s batches=%s '
-            'overview_saved=%s memory_saved=%s failed=%s skipped_count=%s', job.task_id, result,
-            termination, job.batches, job.overview_saved, job.saved, job.failed, len(job.skipped))
+            'overview_saved=%s memory_saved=%s failed=%s skipped_count=%s diagnostics=%s', job.task_id, result,
+            termination, job.batches, job.overview_saved, job.saved, job.failed, len(job.skipped), dict(job.diagnostics))
         observation.finish(False)

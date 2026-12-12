@@ -3,6 +3,7 @@
 import asyncio
 from contextvars import Context
 from contextlib import contextmanager
+from collections import Counter
 from dataclasses import dataclass,field
 from datetime import datetime,timezone
 import hashlib
@@ -62,6 +63,7 @@ class MemoryJob:
     failed:int=0
     overview_saved:int=0
     skipped:list=field(default_factory=list)
+    diagnostics: Counter = field(default_factory=Counter)
     control:RunControl=field(default_factory=RunControl)
     worker:object=None
     pending_runs:set=field(default_factory=set)

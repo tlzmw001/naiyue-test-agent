@@ -130,8 +130,6 @@ def parse_change(raw):
         field = invalid.errors(include_input=False, include_context=False)[0]['loc'][0]
         error.field = field if field in MODELS[raw['action']].model_fields else None
         raise error from None
-    if 'evidence_ids' in raw and change.evidence_ids is None:
-        fail('memory_evidence_id_invalid')
     return change
 
 
@@ -312,11 +310,24 @@ async def submit(review, args, request):
                      review.job.task_id, review.job.batches, review.ledger.scope, review.ledger.topic,
                      ','.join(review.proposals), issues)
         return {'ok': False, 'code': 'memory_review_plan_invalid', 'issues': issues}
+    referenced = {item['p'] for item in raw
+                  if isinstance(item, dict) and isinstance(item.get('p'), str)}
+    if all(isinstance(item, dict) and isinstance(item.get('p'), str)
+           and item['p'] in review.proposals for item in raw):
+        review.omitted = len(review.proposals.keys() - referenced)
     outcomes = []
     for indexes, changes in plans:
         review.check()
+        def record_commit(count):
+            actions = [change.action for change in changes]
+            review.job.diagnostics.update(actions)
+            review.committed += count
+            review.actions.update(actions)
+            review.resolved.update(change.p for change in changes)
+
         try:
-            count = await _commit(review.job, 'saved', transaction, review, changes, write=True)
+            count = await _commit(review.job, 'saved', transaction, review, changes, write=True,
+                                  on_commit=record_commit)
         except Exception as error:
             review.check()
             code = safe_memory_reason(error) if isinstance(error, MemoryReadError) else None
@@ -326,7 +337,6 @@ async def submit(review, args, request):
             if not try_more:
                 break
         else:
-            review.committed += count
             if count and review.ledger.states is not None:
                 generation, revision = review.ledger.states
                 review.ledger.states = [generation, revision+1]

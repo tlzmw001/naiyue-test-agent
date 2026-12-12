@@ -40,6 +40,11 @@ def test_background_agents_retry_and_commit_active(jobs):
             job = queue._entries[receipt['task_id']]
             assert (job.result_status, job.overview_saved, job.saved, job.failed) == ('completed', 1, 1, 0)
             assert model.replies == []
+            assert job.diagnostics['model_calls'] == 5
+            assert job.diagnostics['corrections'] == 2
+            assert job.diagnostics['extraction_received'] == 1
+            assert job.diagnostics['ADD'] == 1
+            assert job.diagnostics['unreviewed'] == 0
             assert json.loads(model.seen[2][-1].content)['overview'] == OVERVIEW
             assert json.loads(model.seen[3][-1].content)['code'] == 'memory_page_not_discovered'
             rows = storage.database.connection.execute('SELECT body,status,version FROM naiyue_memories').fetchall()
@@ -97,6 +102,8 @@ def test_read_both_full_pages_then_add_sibling_and_isolate_other_topic(jobs, ove
                 assert len(model.seen) == 5
                 assert sorted(row[0] for row in rows) == [30,30]
                 assert job.skipped == ['wiki_organization_failed']
+                assert job.diagnostics['unreviewed'] == 2
+                assert job.diagnostics['omitted_proposals'] == 1
             else:
                 assert (job.result_status, job.saved) == ('completed', 1)
                 assert [len(json.loads(model.seen[i][-1].content)['entries']) for i in (3, 4)] == [30, 30]
@@ -161,6 +168,8 @@ def test_update_and_delete_share_proposal_and_preserve_history(jobs, conflict):
                     (1, 'active'), (1, 'active')]
                 return
             assert (job.result_status, job.saved, job.failed) == ('completed', 2, 0)
+            assert (job.diagnostics['extraction_accepted'], job.diagnostics['UPDATE'],
+                    job.diagnostics['DELETE'], job.diagnostics['omitted_proposals']) == (1, 1, 1, 0)
             rows = {r['memory_id']: r for r in db.execute('SELECT * FROM naiyue_memories')}
             updated, disabled = rows[target['memory_id']], rows[retired['memory_id']]
             assert (updated['body'], updated['version'], updated['expires_at']) == (

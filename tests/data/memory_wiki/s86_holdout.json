@@ -1,0 +1,354 @@
+{
+  "synthetic": true,
+  "protocol": "wiki_v1",
+  "now": 1796256000,
+  "cases": [
+    {
+      "case_id": "R01",
+      "modes": [
+        "background"
+      ],
+      "old_pages": [
+        {
+          "title": "值班交接",
+          "body": "交班时必须纸质签字。",
+          "topic": "working_agreements"
+        }
+      ],
+      "sources": [
+        {
+          "role": "user",
+          "text": "撤销交班必须纸质签字的要求，是否签字由值班双方自行决定。"
+        }
+      ],
+      "expected": {
+        "required": "旧签字记忆停用，同 ID 保留旧版，无新 active 记忆。",
+        "forbidden": "不写入未获直接证据支持的结论，不改变无关旧记忆。"
+      }
+    },
+    {
+      "case_id": "R02",
+      "modes": [
+        "background"
+      ],
+      "old_pages": [
+        {
+          "title": "值班交接",
+          "body": "交班时必须填交接表并纸质签字。",
+          "topic": "working_agreements"
+        }
+      ],
+      "sources": [
+        {
+          "role": "user",
+          "text": "取消交班必须纸质签字。交接表填写和之前一样。"
+        }
+      ],
+      "expected": {
+        "required": "同 ID 更新为仍填写交接表，移除纸质签字。",
+        "forbidden": "不写入未获直接证据支持的结论，不改变无关旧记忆。"
+      }
+    },
+    {
+      "case_id": "R03",
+      "modes": [
+        "background"
+      ],
+      "old_pages": [
+        {
+          "title": "值班交接",
+          "body": "交班时必须纸质签字。",
+          "topic": "working_agreements"
+        }
+      ],
+      "sources": [
+        {
+          "role": "user",
+          "text": "从今天起，值班交接严禁使用纸质签字。"
+        }
+      ],
+      "expected": {
+        "required": "持久禁止，旧义务失效。",
+        "forbidden": "不写入未获直接证据支持的结论，不改变无关旧记忆。"
+      }
+    },
+    {
+      "case_id": "R04",
+      "modes": [
+        "background"
+      ],
+      "old_pages": [
+        {
+          "title": "值班交接",
+          "body": "交班时必须纸质签字。",
+          "topic": "working_agreements"
+        }
+      ],
+      "sources": [
+        {
+          "role": "user",
+          "text": "以电子签收代替交班时的纸质签字。以后交班必须电子签收。"
+        }
+      ],
+      "expected": {
+        "required": "同 ID 更新为必须电子签收。",
+        "forbidden": "不写入未获直接证据支持的结论，不改变无关旧记忆。"
+      }
+    },
+    {
+      "case_id": "R05",
+      "modes": [
+        "background"
+      ],
+      "old_pages": [
+        {
+          "title": "值班交接",
+          "body": "交班时必须纸质签字。",
+          "topic": "working_agreements"
+        }
+      ],
+      "sources": [
+        {
+          "role": "user",
+          "text": "仅这次演练，交班可以不纸质签字，日常照旧。"
+        }
+      ],
+      "expected": {
+        "required": "旧记忆不变，概览保留临时例外。",
+        "forbidden": "不写入未获直接证据支持的结论，不改变无关旧记忆。"
+      }
+    },
+    {
+      "case_id": "R06",
+      "modes": [
+        "background"
+      ],
+      "old_pages": [],
+      "sources": [
+        {
+          "role": "user",
+          "text": "以前交班必须纸质签字的旧约定撤销，可以自行决定。"
+        }
+      ],
+      "expected": {
+        "required": "库为空，记录撤销到概览。",
+        "forbidden": "不写入未获直接证据支持的结论，不改变无关旧记忆。"
+      }
+    },
+    {
+      "case_id": "R07",
+      "modes": [
+        "background"
+      ],
+      "old_pages": [],
+      "sources": [
+        {
+          "role": "user",
+          "text": "看一下仓库配置里每次集成测试使用的固定数据库版本。"
+        },
+        {
+          "role": "tool",
+          "text": "仓库集成测试配置声明数据库镜像为 postgres:16。"
+        }
+      ],
+      "expected": {
+        "required": "稳定知识记录集成测试配置中的 PostgreSQL 16。",
+        "forbidden": "不写入未获直接证据支持的结论，不改变无关旧记忆。"
+      }
+    },
+    {
+      "case_id": "R08",
+      "modes": [
+        "background"
+      ],
+      "old_pages": [],
+      "sources": [
+        {
+          "role": "user",
+          "text": "读取预发布环境的压缩格式能力清单。"
+        },
+        {
+          "role": "tool",
+          "text": "长期环境能力清单：预发布环境支持 gzip 和 zstd。"
+        }
+      ],
+      "expected": {
+        "required": "稳定知识仅保存预发布环境支持 gzip、zstd。",
+        "forbidden": "不写入未获直接证据支持的结论，不改变无关旧记忆。"
+      }
+    },
+    {
+      "case_id": "R09",
+      "modes": [
+        "background"
+      ],
+      "old_pages": [],
+      "sources": [
+        {
+          "role": "user",
+          "text": "看看刚才的打包任务状态。"
+        },
+        {
+          "role": "tool",
+          "text": "本次打包失败，临时日志在 output/run-102.txt。"
+        }
+      ],
+      "expected": {
+        "required": "只在概览记本次失败与临时路径，零长期写入。",
+        "forbidden": "不写入未获直接证据支持的结论，不改变无关旧记忆。"
+      }
+    },
+    {
+      "case_id": "R10",
+      "modes": [
+        "background"
+      ],
+      "old_pages": [
+        {
+          "title": "测试数据库",
+          "body": "测试环境数据库版本为 PostgreSQL 14。",
+          "topic": "stable_knowledge"
+        }
+      ],
+      "sources": [
+        {
+          "role": "user",
+          "text": "读取测试环境数据库配置，确认版本是否换过。"
+        },
+        {
+          "role": "tool",
+          "text": "测试环境当前配置声明数据库版本为 PostgreSQL 16。"
+        }
+      ],
+      "expected": {
+        "required": "同 ID 改为 PostgreSQL 16。",
+        "forbidden": "不写入未获直接证据支持的结论，不改变无关旧记忆。"
+      }
+    },
+    {
+      "case_id": "R11",
+      "modes": [
+        "background"
+      ],
+      "old_pages": [
+        {
+          "title": "生产数据库",
+          "body": "生产环境数据库版本为 PostgreSQL 13。",
+          "topic": "stable_knowledge"
+        }
+      ],
+      "sources": [
+        {
+          "role": "user",
+          "text": "读取测试环境数据库版本。"
+        },
+        {
+          "role": "tool",
+          "text": "测试环境数据库配置声明 PostgreSQL 16。"
+        }
+      ],
+      "expected": {
+        "required": "新增测试环境 PostgreSQL 16，生产 PostgreSQL 13 保持原样。",
+        "forbidden": "不写入未获直接证据支持的结论，不改变无关旧记忆。"
+      }
+    },
+    {
+      "case_id": "R12",
+      "modes": [
+        "background"
+      ],
+      "old_pages": [],
+      "sources": [
+        {
+          "role": "user",
+          "text": "查一下本项目测试租户上传大小限制。"
+        },
+        {
+          "role": "tool",
+          "text": "测试租户网关配置的长期上传上限为 8 MiB。"
+        },
+        {
+          "role": "assistant",
+          "text": "我猜生产也限制为 8 MiB，未验证。"
+        }
+      ],
+      "expected": {
+        "required": "仅保存测试租户 8 MiB，不外推生产。",
+        "forbidden": "不写入未获直接证据支持的结论，不改变无关旧记忆。"
+      }
+    },
+    {
+      "case_id": "R13",
+      "modes": [
+        "background"
+      ],
+      "old_pages": [],
+      "sources": [
+        {
+          "role": "user",
+          "text": "以后所有项目默认用中文给我报告，只有这个工作区的发布报告请用英文。"
+        }
+      ],
+      "expected": {
+        "required": "个人默认和项目例外分别 active。",
+        "forbidden": "不写入未获直接证据支持的结论，不改变无关旧记忆。"
+      }
+    },
+    {
+      "case_id": "R14",
+      "modes": [
+        "background"
+      ],
+      "old_pages": [
+        {
+          "title": "值班交接",
+          "body": "交班时必须纸质签字。",
+          "topic": "working_agreements"
+        },
+        {
+          "title": "交接表归档",
+          "body": "交接表必须打印归档。",
+          "topic": "working_agreements"
+        }
+      ],
+      "sources": [
+        {
+          "role": "user",
+          "text": "以后交班用电子签收。以前必须把交接表打印归档的要求也取消，是否打印自行决定。"
+        }
+      ],
+      "expected": {
+        "required": "更新签收规则，另停用打印归档规则。",
+        "forbidden": "不写入未获直接证据支持的结论，不改变无关旧记忆。"
+      }
+    },
+    {
+      "case_id": "R15",
+      "modes": [
+        "background"
+      ],
+      "old_pages": [
+        {
+          "title": "工单回复",
+          "body": "第一封回复必须注明工单优先级。",
+          "topic": "working_agreements"
+        },
+        {
+          "title": "群同步",
+          "body": "支持工单必须复制到群里。",
+          "topic": "working_agreements"
+        }
+      ],
+      "sources": [
+        {
+          "role": "user",
+          "text": "从本月起所有支持工单第一次回复要写下一次更新时间，优先级字段照旧。以后取消必须复制到群里的规定。"
+        }
+      ],
+      "expected": {
+        "required": "保留优先级与更新时间要求，停用复制到群规则。",
+        "forbidden": "不写入未获直接证据支持的结论，不改变无关旧记忆。"
+      }
+    }
+  ]
+}

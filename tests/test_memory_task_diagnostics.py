@@ -160,7 +160,10 @@ def test_log_sink_failure_does_not_change_partial_result(archive, tmp_path, monk
         try:
             await drive(service, job)
             assert (job.result_status, job.overview_saved, job.saved, job.failed) == ('partial', 1, 0, 1)
-            assert job.cleanup_confirmed and len(calls) == 2
+            assert job.cleanup_confirmed
+            assert [entry.split()[0] for entry in calls] == [
+                "memory_extraction_outcome", "%s", "memory_job_finished",
+            ]
         finally:
             service.memory.close()
     asyncio.run(scenario())
