@@ -50,6 +50,14 @@ def create_api_router():
 
     @router.post('/sessions', status_code=201)
     async def create(body: ModelInput, request: Request, service=Depends(get_service)):
+        identity = getattr(request.state, 'command_identity', None)
+        if identity is not None:
+            from .creation_receipt import create_with_receipt
+            from .errors import public_error
+            try:
+                return await create_with_receipt(service, body.model_id, identity, request.state)
+            except Exception as error:
+                raise public_error(error) from None
         return await service.create_session(body.model_id)
 
 
@@ -59,12 +67,31 @@ def create_api_router():
         return await service.session(session_id)
 
     @router.post('/sessions/{session_id}/prepare')
-    async def prepare(session_id: str, service=Depends(get_service)):
-        return await service.prepare(session_id)
+    async def prepare(session_id: str, request: Request, service=Depends(get_service)):
+        view = await service.prepare(session_id)
+        if view['history_ready']:
+            request.state.receipt_policy = 'recoverable'
+        return view
 
     @router.post('/sessions/{session_id}/regenerate')
-    async def regenerate(session_id: str, body: RegenerateInput, service=Depends(get_service)):
-        return await service.regenerate(session_id, body)
+    async def regenerate(session_id: str, body: RegenerateInput, request: Request, service=Depends(get_service)):
+        try:
+            result = await service.regenerate(session_id, body)
+        except WebError as error:
+            if error.code == 'regeneration_stale':
+                request.state.receipt_policy = 'rejected'
+            raise
+        saved = await service.application.runs.regeneration_action(session_id, body.request_id)
+        if saved and (saved['reply_id'], saved['revision']) == (body.expected_reply_id, body.expected_conversation_revision):
+            if result.get('replayed') or result.get('run_id') == saved['run_id']:
+                key = (session_id, body.request_id)
+                receipt = service.delivery.receipts.get(key)
+                if receipt is not None and receipt[1] == result:
+                    service.delivery.receipts.pop(key)
+                    request.state.receipt_policy = 'recoverable'
+                else:
+                    request.state.receipt_policy = 'replay'
+        return result
 
     @router.get('/sessions/{session_id}/messages')
     async def messages(session_id: str, before: str | None = Query(default=None, max_length=4096),
@@ -168,8 +195,9 @@ def create_api_router():
         return await service.select_permission_mode(session_id, body.permission_mode)
 
     @router.post('/sessions/{session_id}/runs', status_code=202)
-    async def start(session_id: str, body: MessageInput, service=Depends(get_service)):
-        return await service.start(session_id, body)
+    async def start(session_id: str, body: MessageInput, request: Request, service=Depends(get_service)):
+        return await service.start(session_id, body, command_identity=getattr(request.state, 'command_identity', None),
+                                   request_state=request.state)
 
 
     @router.post('/sessions/{session_id}/approvals', status_code=202)
@@ -177,8 +205,8 @@ def create_api_router():
         return await service.approve(session_id, body)
 
     @router.post('/sessions/{session_id}/approvals/stop', status_code=202)
-    async def stop_approval(session_id: str, body: ApprovalStopInput, service=Depends(get_service)):
-        return await service.stop_approval(session_id, body)
+    async def stop_approval(session_id: str, body: ApprovalStopInput, request: Request, service=Depends(get_service)):
+        return await service.stop_approval(session_id, body, command_identity=getattr(request.state, 'command_identity', None))
 
     @router.post('/sessions/{session_id}/recover')
     async def recover(session_id: str, body: RecoveryInput, service=Depends(get_service)):
@@ -200,8 +228,19 @@ def create_api_router():
             yield ServerSentEvent(**event)
 
     @router.post('/runs/{run_id}/controls', status_code=202)
-    async def control(run_id: str, body: ControlInput, service=Depends(get_service)):
-        return await service.delivery.control(run_id, body)
+    async def control(run_id: str, body: ControlInput, request: Request, service=Depends(get_service)):
+        identity = getattr(request.state, 'command_identity', None)
+        try:
+            result = await service.delivery.control(run_id, body, command_identity=identity)
+        except WebError as error:
+            if identity is not None and error.code == 'request_result_expired':
+                request.state.receipt_policy = 'replay'
+            elif identity is not None and body.kind != 'stop' and error.code == 'run_not_found':
+                request.state.receipt_policy = 'rejected'
+            raise
+        if identity is not None and body.kind != 'stop':
+            request.state.receipt_policy = 'recoverable'
+        return result
 
     router.include_router(background_task_router)
     from .image_queue_routes import router as image_queue_router

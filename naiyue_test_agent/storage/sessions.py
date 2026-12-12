@@ -64,7 +64,17 @@ class SessionRepo:
                     raise
                 raise SessionPersistenceError('workspace_binding_failed') from error
 
-    def create(self, session_id, session):
+    def creation_receipt(self, request_id):
+        with self.database.transaction(write=False, error_code='session_read_failed') as connection:
+            return self._creation_receipt(connection, request_id)
+
+    @staticmethod
+    def _creation_receipt(connection, request_id):
+        rows = read_rows(connection, '''SELECT session_id,create_fingerprint FROM naiyue_sessions
+            WHERE create_request_id=?''', (request_id,))
+        return rows[0] if rows else None
+
+    def create(self, session_id, session, *, command_identity=None):
         with self.database.transaction(write=True, error_code='session_save_unconfirmed') as connection:
             binding = workspace_binding(connection)
             expected_root = self.execution_location or (Path(binding['root_path']) if binding and binding['root_path'] else None)
@@ -85,6 +95,14 @@ class SessionRepo:
             elif binding and (session['workspace_root'] is None or
                               Path(session['workspace_root']).resolve(strict=True) != expected_root):
                 raise SessionPersistenceError('workspace_database_mismatch')
+            request_id, fingerprint = command_identity or (None, None)
+            fingerprint_bytes = bytes.fromhex(fingerprint) if fingerprint is not None else None
+            if request_id is not None:
+                old = self._creation_receipt(connection, request_id)
+                if old is not None:
+                    if old['create_fingerprint'] != fingerprint_bytes:
+                        raise SessionPersistenceError('request_id_conflict')
+                    return old['session_id']
             now = utc_now()
             if binding:
                 order = connection.execute('SELECT COALESCE(MIN(sort_order),0)-1 FROM naiyue_sessions WHERE project_id=?',
@@ -93,13 +111,16 @@ class SessionRepo:
                 order = connection.execute('SELECT COALESCE(MIN(sort_order),0)-1 FROM naiyue_sessions WHERE workspace_root IS ?',
                     (str(session['workspace_root']) if session['workspace_root'] is not None else None,)).fetchone()[0]
             write_one(connection, '''INSERT INTO naiyue_sessions
-                (session_id,thread_id,model_id,workspace_root,state,created_at,updated_at,active_tool_names_json,permission_mode,project_id,execution_root_kind,sort_order)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)''', (session_id, session['thread_id'], session['model_id'],
+                (session_id,thread_id,model_id,workspace_root,state,created_at,updated_at,active_tool_names_json,permission_mode,project_id,execution_root_kind,sort_order,create_request_id,create_fingerprint)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (session_id, session['thread_id'], session['model_id'],
                 str(session['workspace_root']) if session['workspace_root'] is not None else None,
-                'ready', now, now, json.dumps(session['active_tool_names']), session['permission_mode'], project_id, kind, order))
+                'ready', now, now, json.dumps(session['active_tool_names']), session['permission_mode'], project_id, kind, order,
+                request_id, fingerprint_bytes))
             connection.execute('UPDATE naiyue_sessions SET execution_binding=?,last_execution_path=? WHERE session_id=?',
                 (execution_binding, session.get('last_execution_path', str(session['workspace_root']) if session['workspace_root'] is not None else None),
                  session_id))
+            if command_identity is not None:
+                return session_id
 
     def get(self, session_id):
         with self.database.transaction(write=False, error_code='session_read_failed') as connection:
@@ -113,7 +134,11 @@ class SessionRepo:
 
     def list_sessions(self):
         with self.database.transaction(write=False, error_code='session_read_failed') as connection:
-            return read_rows(connection, 'SELECT * FROM naiyue_sessions ORDER BY pinned DESC,sort_order ASC,created_at DESC,session_id ASC')
+            rows = read_rows(connection, 'SELECT * FROM naiyue_sessions ORDER BY pinned DESC,sort_order ASC,created_at DESC,session_id ASC')
+            for row in rows:
+                row.pop('create_request_id', None)
+                row.pop('create_fingerprint', None)
+            return rows
 
 
     def list_workspace_sessions(self, workspace_root):
@@ -193,7 +218,24 @@ class SessionRepo:
             write_one(connection, 'UPDATE naiyue_sessions SET permission_mode=?,updated_at=? WHERE session_id=?',
                         (mode, utc_now(), session_id))
 
-    def mark_running(self, session_id, run_id):
+    def message_admission(self, session_id, request_id, *, check_legacy=False):
+        with self.database.transaction(write=False, error_code='session_read_failed') as connection:
+            rows = read_rows(connection, '''SELECT fingerprint,run_id FROM naiyue_message_admissions
+                WHERE session_id=? AND request_id=?''', (session_id, request_id))
+            if rows:
+                return rows[0]
+            if check_legacy and connection.execute('''SELECT 1 FROM naiyue_chat_messages
+                WHERE session_id=? AND thread_id=(SELECT thread_id FROM naiyue_sessions WHERE session_id=?)
+                AND checkpoint_ns='' AND message_id=? LIMIT 1''', (session_id, session_id, request_id)).fetchone():
+                return {'fingerprint': None, 'run_id': None}
+            return None
+
+    def mark_running(self, session_id, run_id, *, command_identity=None):
         with self.database.transaction(write=True, error_code='session_save_unconfirmed') as connection:
+            if command_identity is not None:
+                request_id, fingerprint = command_identity
+                connection.execute('''INSERT INTO naiyue_message_admissions
+                    (session_id,request_id,fingerprint,run_id) VALUES(?,?,?,?)''',
+                    (session_id, request_id, bytes.fromhex(fingerprint), run_id))
             write_one(connection, "UPDATE naiyue_sessions SET state='running',run_id=?,updated_at=? WHERE session_id=?",
                         (run_id, utc_now(), session_id))

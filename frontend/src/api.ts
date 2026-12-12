@@ -18,7 +18,7 @@ export interface ServiceInfo {
 }
 
 export class ApiError extends Error {
-  constructor(public code: string) { super(code); }
+  constructor(public code: string, public reason?: string) { super(code); }
 }
 
 export interface BrowserConnection { token: string; scopeId: string; instanceId: string; legacyDatabase?: string }
@@ -49,7 +49,7 @@ export function browserConnection(): BrowserConnection {
 }
 
 export class WebApi {
-  constructor(private token: string, readonly scopeId = 'chats', private instanceId?: string) {}
+  constructor(private token: string, readonly scopeId = 'chats', readonly instanceId?: string) {}
 
   cacheCleanup() { return new CacheCleanupApi((path, init) => this.response(path, init, true)); }
   forScope(scopeId: string) { return new WebApi(this.token, scopeId, this.instanceId); }
@@ -99,7 +99,9 @@ export class WebApi {
     } });
     if (!response.ok) {
       const body = await response.json().catch(() => null);
-      throw new ApiError(body?.error?.code ?? 'http_failed');
+      const reason = body?.error?.reason;
+      throw new ApiError(body?.error?.code ?? 'http_failed',
+        typeof reason === 'string' && /^[a-z_]{1,80}$/.test(reason) ? reason : undefined);
     }
     return response;
   }
@@ -277,6 +279,16 @@ export class WebApi {
 
 export function errorText(error: unknown): string {
   const code = error instanceof ApiError ? error.code : error instanceof Error ? error.message : '';
+  if (code === 'request_window_full' && error instanceof ApiError) {
+    switch (error.reason) {
+      case 'service_count': return '本机服务保留的请求记录已满。请核对当前任务，需要时可正常关闭服务。';
+      case 'service_bytes': return '本机服务保留的响应占满了空间。请核对当前任务，需要时可正常关闭服务。';
+      case 'in_flight': return '本机服务正在处理其他请求，请稍后再试。';
+      case 'delivery_count': return '当前聊天或项目保留的请求记录已满。请核对当前任务。';
+      case 'control_busy': return '另一次停止请求正在处理，请先查看任务状态。';
+      case 'run_input_count': return '本次运行可接收的补充消息已达上限，请停止或等待结束后再决定是否发送。';
+    }
+  }
   const messages: Record<string, string> = {
     cloud_material_not_found: '找不到已接收材料，请核对本机接收记录后重新发送。',
     cloud_material_unavailable: '本机材料缺失、损坏或尚未完成校验，输入已保留，请先完成接收。',
@@ -286,6 +298,9 @@ export function errorText(error: unknown): string {
     cloud_materials_unavailable: '当前会话的材料读取能力尚未就绪，输入已保留。',
     unsupported_execution_binding: '旧版沙箱会话不再支持，请新建云端任务。',
     session_creation_unconfirmed: '会话创建结果尚未确认，请重试原请求。',
+    created_session_unavailable: '原会话不存在，草稿已保留。再次发送将新建会话。',
+    request_result_expired: '原请求已接收，实时结果已过期。请查看会话历史和当前队列。',
+    request_result_unconfirmed: '原请求结果尚未确认，请核对当前会话。',
     service_instance_mismatch: '服务已重启，请从启动终端的新链接重新打开；当前输入已保留。',
     service_closing: '服务正在关闭，请稍后重新启动并打开访问链接。',
     project_trust_required: '项目尚未信任，当前不能执行。',
@@ -345,7 +360,7 @@ export function errorText(error: unknown): string {
     workspace_mismatch: '该会话属于其他工作区，请用对应工作区启动后恢复。',
     resync_required: '事件连接需要重新同步，已保留当前内容。',
     sequence_gap: '事件交付不完整，请重新同步。',
-    request_window_full: '当前服务的请求保留窗口已满，请等待运行结束后重启服务。',
+    request_window_full: '本机服务暂时无法接收新请求，请核对当前任务后再试。',
     view_too_large: '当前可显示内容超出交付上限。',
     invalid_request: '输入格式无效或内容过长，请检查后重新提交。',
     invalid_tool_selection: '工具选择无效，请刷新可用工具后重试。',

@@ -15,13 +15,14 @@ def test_cancelled_request_does_not_cancel_accepted_session_creation(monkeypatch
     async def scenario():
         async with service_clients(monkeypatch, tmp_path, StreamingToolModel(replies=[])) as (a, b, app, _):
             service = await app.state.scopes.get('chats')
-            original = service.create_session
+            sessions = service.application.sessions
+            original = sessions._create_with_receipt
             entered, release = asyncio.Event(), asyncio.Event()
-            async def create(model_id):
+            async def create(model_id, workspace_root, command_identity):
                 entered.set()
                 await release.wait()
-                return await original(model_id)
-            monkeypatch.setattr(service, 'create_session', create)
+                return await original(model_id, workspace_root, command_identity)
+            monkeypatch.setattr(sessions, '_create_with_receipt', create)
             headers = command()
             url = '/api/v1/scopes/chats/sessions'
             pending = asyncio.create_task(a.post(url, json={'model_id': 'A'}, headers=headers))

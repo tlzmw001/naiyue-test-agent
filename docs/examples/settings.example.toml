@@ -36,6 +36,8 @@ session_title_max_chars = 40
 # 单条事件仍受WebSettings.max_frame_bytes（默认1 MiB）约束；合法事件不缓存仍会更新当前视图。
 # 非法时警告并只回退此字段默认；启动读取，修改后重启，程序不会自动改写此文件。
 web_event_cache_bytes = 4194304
+# Maximum age in seconds of replayable local command responses.
+web_receipt_ttl_seconds = 300
 
 # 持久用量待写预算，整个应用共享；不限制模型或工具执行。
 # 条数包含开始/结束事实及已交给数据库但尚未确认的一条；默认1024。

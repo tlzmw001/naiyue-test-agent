@@ -88,7 +88,7 @@ export default function Composer({ text, pending, pendingMode, busy, stopping, s
   const hasMaterials = !!materialInputs?.current.length;
   const canSupplement = busy && !hasMaterials && !pendingMode && !blocked && !stopping;
   const showStop = busy && (hasMaterials || (sending && (hasImages || !!imageInputs?.uncertain)) || imageInputs?.reading || (!text.trim() && !hasImages) || !canSupplement);
-  const uncertainKind = imageInputs?.uncertain?.materialRefs?.length ? imageInputs.uncertain.images.length ? '附件与材料' : '材料' : '图片';
+  const uncertainKind = imageInputs?.uncertain?.images.length ? '图片' : '消息';
   const compactDisabled = !session || !session.can_run || busy || controlsDisabled;
   function runCommand(command: CommandName, typed = false) {
     setCommandNotice('');

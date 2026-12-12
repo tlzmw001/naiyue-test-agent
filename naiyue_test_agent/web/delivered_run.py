@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 
 class DeliveredRun:
-    def __init__(self, session_id, rows, settings, on_started, *, progress_settings=None):
+    def __init__(self, session_id, rows, settings, on_started, *, progress_settings=None, waits_for_admission=False):
         self.session_id, self.settings = session_id, settings
         self.run_id = None
         self.conversation_revision = 0
@@ -44,16 +44,21 @@ class DeliveredRun:
         self.retained = []
         self.tool_states = {}
         self.agents = {}
+        self.reused_agent_paths = set()
         self.context_snapshot = None
         progress = progress_settings or ToolProgressSettings()
         self.progress_max_text_bytes = progress.max_text_bytes
         self.stop_requested = False
+        self.stop_receipts = {}
+        self.approval_stop = None
         self.done = False
         self.task = None
         self.unsubscribe = None
         self.wake_pending = False
         self.on_started = on_started
         self._registered = False
+        self.waits_for_admission = waits_for_admission
+        self.admitted_run_id = None
 
     def _wake(self):
         with self.lock:
@@ -61,11 +66,18 @@ class DeliveredRun:
         self.changed.set()
 
     def _ready(self, run_id):
+        if self.started.done() or (self.waits_for_admission and self.admitted_run_id != run_id):
+            return
         if not self._registered:
             self.on_started(self)
             self._registered = True
         if not self.started.done():
             self.started.set_result(run_id)
+
+    def confirm_admission(self, run_id):
+        self.admitted_run_id = run_id
+        if self.run_id == run_id:
+            self._ready(run_id)
 
     def observe(self, event):
         if event.session_id != self.session_id:
@@ -92,7 +104,18 @@ class DeliveredRun:
                     logger.warning('web_context_snapshot_omitted reason=view_limit')
                 self.projection(event)
                 if event.source is not None:
+                    path = payload['source']['agent_path']
+                    prior = self.agents.get(path)
+                    if (prior is not None and event.event_type == 'run_started'
+                            and prior['source']['agent_run_id'] != payload['source']['agent_run_id']):
+                        self.reused_agent_paths.add(path)
                     observe_agent(self.agents, payload, self.projection.messages)
+                    receipt = self.stop_receipts.get(path)
+                    agent = self.agents.get(path)
+                    if (receipt is not None and event.event_type == 'run_started'
+                            and payload['data']['mode'] == 'message'
+                            and agent is not None and receipt[0] != agent['source']['agent_run_id']):
+                        self.stop_receipts.pop(path, None)
                 else:
                     if event.event_type == 'run_started':
                         self.mode = event.data.mode

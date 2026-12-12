@@ -2,6 +2,7 @@
 
 import json
 import asyncio
+import pytest
 from uuid import uuid4
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from naiyue_test_agent.settings import AppSettings
@@ -11,7 +12,8 @@ from test_web_api import web_client, request
 from test_web_tools import start, approval_request
 
 
-def test_http_stop_only_a_while_b_waits_in_model_and_reject_stale_child_approval(monkeypatch, tmp_path):
+@pytest.mark.parametrize('max_receipts', [1, 4096])
+def test_http_stop_only_a_while_b_waits_in_model_and_reject_stale_child_approval(monkeypatch, tmp_path, max_receipts):
     async def scenario():
         workspace = tmp_path / 'workspace'; workspace.mkdir()
         outside = tmp_path / 'outside'; outside.write_text('never read')
@@ -24,7 +26,8 @@ def test_http_stop_only_a_while_b_waits_in_model_and_reject_stale_child_approval
                 entered.set(); await release.wait()
         model.on_request = hold_b
         runtime = AppSettings(subagents=(role(model_id=None, tool_names=('read',)),))
-        async with web_client(monkeypatch, tmp_path, model, workspace_root=workspace, runtime_settings=runtime) as (client, web):
+        async with web_client(monkeypatch, tmp_path, model, workspace_root=workspace,
+                runtime_settings=runtime, max_receipts=max_receipts) as (client, web):
             app = web.state.service.application
             app.observability.subscribe(lambda event: notified.set() if event.source and event.event_type == 'approval_requested' else None)
             sid = (await client.post('/api/v1/scopes/chats/sessions', json={'model_id': 'A'})).json()['session_id']
@@ -61,12 +64,14 @@ def test_http_stop_only_a_while_b_waits_in_model_and_reject_stale_child_approval
     asyncio.run(scenario())
 
 
-def test_http_paused_root_stop_new_run_idempotence_and_zero_tool_execution(monkeypatch, tmp_path):
+@pytest.mark.parametrize('max_receipts', [1, 4096])
+def test_http_paused_root_stop_new_run_idempotence_and_zero_tool_execution(monkeypatch, tmp_path, max_receipts):
     async def scenario():
         workspace = tmp_path / 'workspace'; workspace.mkdir()
         outside = tmp_path / 'outside'; outside.write_text('not approved')
         model = ChildModel(replies=[call('read', {'path': str(outside)}, 'inner')])
-        async with web_client(monkeypatch, tmp_path, model, workspace_root=workspace) as (client, web):
+        async with web_client(monkeypatch, tmp_path, model, workspace_root=workspace,
+                max_receipts=max_receipts) as (client, web):
             sid, origin = await start(client)
             batch, = (await client.get(f'/api/v1/scopes/chats/sessions/{sid}')).json()['approval_batches']
             body = {'request_id': str(uuid4()), 'origin_run_id': origin, 'approval_batch_id': batch['approval_batch_id']}
@@ -83,4 +88,47 @@ def test_http_paused_root_stop_new_run_idempotence_and_zero_tool_execution(monke
             message, = [row for row in final['messages'] if row['type'] == 'tool']
             assert 'stopped' in message['content'] and 'not approved' not in message['content']
             assert len(model.seen) == 1
+    asyncio.run(scenario())
+
+
+def test_late_path_only_stop_cannot_target_a_reused_child_path(monkeypatch, tmp_path):
+    async def scenario():
+        entered, release = asyncio.Event(), asyncio.Event()
+        model = ChildModel(replies=[
+            call('subagent', {'agent': 'tester', 'task': 'one'}, 'first'),
+            AIMessage(content='first report'), AIMessage(content='replace'),
+            AIMessage(content='second report'), AIMessage(content='root done')])
+        identity = None
+
+        async def continue_child(messages):
+            nonlocal identity
+            if isinstance(messages[-1], ToolMessage) and identity is None:
+                identity = json.loads(messages[-1].content)['agent_id']
+                model.replies[0] = call('subagent', {'agent': 'tester', 'task': 'two', 'agent_id': identity}, 'next')
+            elif isinstance(messages[-1], HumanMessage) and messages[-1].content == 'two':
+                entered.set()
+                await release.wait()
+
+        model.on_request = continue_child
+        runtime = AppSettings(subagents=(role(model_id=None, tool_names=('read',)),))
+        workspace = tmp_path / 'workspace'
+        workspace.mkdir()
+        async with web_client(monkeypatch, tmp_path, model, workspace_root=workspace, runtime_settings=runtime) as (client, web):
+            sid = (await client.post('/api/v1/scopes/chats/sessions', json={'model_id': 'A'})).json()['session_id']
+            rid = (await client.post(f'/api/v1/scopes/chats/sessions/{sid}/runs', json=request('inspect'))).json()['run_id']
+            try:
+                await asyncio.wait_for(entered.wait(), 5)
+                job = web.state.delivery.get(rid)
+                path = f'root/tester/{identity}'
+                current = job.agents[path]['source']['agent_run_id']
+                endpoint = f'/api/v1/scopes/chats/runs/{rid}/controls'
+                late = {'kind': 'stop', 'agent_path': path, 'request_id': str(uuid4())}
+                response = await client.post(endpoint, json=late)
+                assert response.status_code == 409 and response.json()['error']['code'] == 'stale_run'
+                assert job.agents[path]['status'] == 'running' and path not in job.stop_receipts
+                exact = {**late, 'request_id': str(uuid4()), 'agent_run_id': current}
+                assert (await client.post(endpoint, json=exact)).status_code == 202
+                assert job.stop_receipts[path][0] == current
+            finally:
+                release.set()
     asyncio.run(scenario())

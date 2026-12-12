@@ -100,7 +100,7 @@ it.each(['model', 'thinking'])('re-enables sending when an unavailable saved %s 
 it('selects the registered tools for the current main agent and preserves a failed selection', async () => {
   const { api } = setup();
   fireEvent.click(await screen.findByRole('button', { name: /Invalid Date/ }));
-  await waitFor(() => expect(api.prepare).toHaveBeenCalledWith('s'));
+  await waitFor(() => expect(api.session).toHaveBeenCalledWith('s', expect.any(AbortSignal)));
   fireEvent.click(await screen.findByRole('button', { name: /工具.*1/ }));
   expect(screen.getByText('下一次模型调用生效。')).toBeTruthy();
   fireEvent.click(screen.getByRole('checkbox', { name: /bash/ }));
@@ -181,7 +181,7 @@ it('reports failed first-send session reads, keeps the identity and draft, and r
   await screen.findByRole('button', { name: '权限模式：NoAsk' });
   expect(api.create).toHaveBeenCalledTimes(1);
   expect(api.selectPermissionMode).toHaveBeenCalledExactlyOnceWith('s', 'NoAsk');
-  expect(api.start).toHaveBeenCalledWith('s', 'keep my draft', undefined, undefined);
+  expect(api.start).toHaveBeenCalledWith('s', 'keep my draft', expect.any(String), undefined);
 });
 
 it('keeps confirmed choices when an older run refresh returns after saving', async () => {
@@ -237,7 +237,7 @@ it.each(['follow_up', 'steering'] as const)('uses %s for a running main agent wi
   expect((selector as HTMLSelectElement).value).toBe('follow_up');
   if (kind === 'steering') fireEvent.change(selector, { target: { value: kind } });
   fireEvent.click(screen.getByRole('button', { name: '发送消息' }));
-  await waitFor(() => expect(api.control).toHaveBeenCalledExactlyOnceWith('r', kind, 'next task'));
+  await waitFor(() => expect(api.control).toHaveBeenCalledExactlyOnceWith('r', kind, 'next task', 'root', undefined, undefined, [], [], expect.any(String)));
   expect(api.start).not.toHaveBeenCalled();
 });
 

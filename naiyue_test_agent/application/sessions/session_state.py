@@ -56,6 +56,8 @@ class ActiveRun:
     relocation_from: str | None = None
     steering_queue: deque[QueuedInput] = field(default_factory=deque)
     follow_up_queue: deque[QueuedInput] = field(default_factory=deque)
+    accepted_inputs: dict[str, str] = field(default_factory=dict)
+    input_receipt_limit: int | None = None
     subagent_instances: dict[str, dict] = field(default_factory=dict)
     subagent_calls: set[str] = field(default_factory=set)
     processes: 'ProcessPort | None' = None

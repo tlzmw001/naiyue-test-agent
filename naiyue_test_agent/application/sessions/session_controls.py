@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from langchain_core.messages import HumanMessage, convert_to_messages
 
-from naiyue_test_agent.application.errors import SessionBusyError
+from naiyue_test_agent.application.errors import InputReceiptError, SessionBusyError
 from .session_state import SessionRuntime
 from naiyue_test_agent.contracts.replies import reply_identity, QueuedInput
 
@@ -47,37 +47,52 @@ class ControlQueue:
         # Caller holds the session state lock; this only borrows the reference.
         return self._runtime.run.observation.controls if self._runtime.run is not None and self._runtime.run.controls_open else None
 
-    def steer(self, text, *, content=None, replace_ids=()):
+    def check_input_receipt(self, run_id, command_identity, limit):
         with self._runtime.lock:
-            row = self._runtime.run
-            if row is None or not row.steering_open:
-                raise SessionBusyError('Session is not accepting steering messages')
-            control, run_id = self._current_control(), row.run_id
-            size = len(row.steering_queue)
-            item = QueuedInput(uuid4().hex, text, 'steering', content)
-            from .pending_images import retain
-            retain(self._runtime, item, self.image_settings, replace_ids)
-            row.steering_queue.append(item)
-            if control:
-                observe(control, control.accept, 'steering', queue_size=size)
-        self._record_steering('steering_accepted', self.session_id, run_id, 1)
-        if control:
-            observe(control, control.flush)
+            self._check_input_receipt(self._runtime.run, run_id, command_identity, limit)
 
-    def follow_up(self, text, *, content=None, replace_ids=()):
+    @staticmethod
+    def _check_input_receipt(row, run_id, command_identity, limit):
+        if row is None or row.run_id != run_id:
+            raise InputReceiptError('stale_run')
+        request_id, fingerprint = command_identity
+        previous = row.accepted_inputs.get(request_id)
+        if previous is not None:
+            raise InputReceiptError('request_result_expired' if previous == fingerprint else 'request_id_conflict')
+        if not row.controls_open or not row.steering_open:
+            raise InputReceiptError('stale_run')
+        if len(row.accepted_inputs) >= (row.input_receipt_limit if row.input_receipt_limit is not None else limit):
+            raise InputReceiptError('request_window_full', reason='run_input_count')
+
+    def steer(self, text, *, content=None, replace_ids=(), receipt=None):
+        self._append(text, 'steering', content, replace_ids, receipt)
+
+    def follow_up(self, text, *, content=None, replace_ids=(), receipt=None):
+        self._append(text, 'follow_up', content, replace_ids, receipt)
+
+    def _append(self, text, kind, content, replace_ids, receipt):
         with self._runtime.lock:
             row = self._runtime.run
+            if receipt is not None:
+                self._check_input_receipt(row, *receipt)
             if row is None or not row.steering_open:
-                raise SessionBusyError('Session is not accepting follow-up messages')
+                raise SessionBusyError(f'Session is not accepting {kind} messages')
             control, run_id = self._current_control(), row.run_id
-            size = len(row.follow_up_queue)
-            item = QueuedInput(uuid4().hex, text, 'follow_up', content)
+            queue = row.steering_queue if kind == 'steering' else row.follow_up_queue
+            size = len(queue)
+            item = QueuedInput(uuid4().hex, text, kind, content)
             from .pending_images import retain
             retain(self._runtime, item, self.image_settings, replace_ids)
-            row.follow_up_queue.append(item)
+            queue.append(item)
+            if receipt is not None:
+                _, (request_id, fingerprint), limit = receipt
+                row.accepted_inputs[request_id] = fingerprint
+                if row.input_receipt_limit is None:
+                    row.input_receipt_limit = limit
             if control:
-                observe(control, control.accept, 'follow_up', queue_size=size)
-        self._record_follow_up('follow_up_accepted', self.session_id, run_id, 1)
+                observe(control, control.accept, kind, queue_size=size)
+        record = self._record_steering if kind == 'steering' else self._record_follow_up
+        record(f'{kind}_accepted', self.session_id, run_id, 1)
         if control:
             observe(control, control.flush)
 

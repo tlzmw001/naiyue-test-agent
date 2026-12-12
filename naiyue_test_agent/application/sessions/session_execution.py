@@ -91,7 +91,7 @@ class RunLifecycle:
             }})
 
     async def arun(self, agent, messages, *, run,
-                    max_concurrency=4, compact=False, system_prompt=None):
+                    max_concurrency=4, compact=False, system_prompt=None, command_identity=None, admitted=None):
         session_id, run_id, observation = self.session_id, run.run_id, run.observation
         facts = self.snapshot_for_run()
         thread_id, workspace_root = facts['thread_id'], facts['workspace_root']
@@ -101,7 +101,11 @@ class RunLifecycle:
         try:
             observation.start()
             if self._persistence is not None:
-                await run_blocking(self._persistence.start, session_id, run_id)
+                if command_identity is None:
+                    await run_blocking(self._persistence.start, session_id, run_id)
+                else:
+                    await run_blocking(self._persistence.start, session_id, run_id, command_identity=command_identity)
+                    admitted(run_id)
             messages = mark_human_messages(messages)
             from naiyue_test_agent.contracts.image_content import has_user_images
             for message in messages:
@@ -394,6 +398,7 @@ class RunLifecycle:
             self._runtime.require_run(run)
             if run.controls_open or run.subagent_instances:
                 raise SessionBusyError('Run cleanup has not settled')
+            run.accepted_inputs.clear()
             self._runtime.run = None
             if self._mcp_resources is not None:
                 self._mcp_resources.set_session_occupied(self.session_id, self._runtime.state.pending_tool_approval is not None)

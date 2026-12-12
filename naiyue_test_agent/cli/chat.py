@@ -302,12 +302,13 @@ def main(argv: list[str] | None = None) -> int:
                 if handle_scope_stop(app, session_id, target, worker=worker, write=emit, start_root=start_approval_stop):
                     if target == 'root': stopped_input = True
                     continue
-                if app.active_run(session_id) is None:
+                run_id = app.active_run(session_id)
+                if run_id is None:
                     emit('当前没有运行')
                     continue
                 try:
                     receipt_before = display.control_receipt_count('stop') if display is not None else 0
-                    retained = app.control(session_id, 'stop')['retained']
+                    retained = app.control(session_id, 'stop', run_id=run_id)['retained']
                     pending_input.extend(retained or [])
                     stopped_input = True
                     emit('停止后的输入将保留待发送；用 :pending 查看，:send 显式提交')
@@ -348,14 +349,15 @@ def main(argv: list[str] | None = None) -> int:
                 if app.pending_approvals(session_id):
                     emit('当前有待审批工具调用，请先处理审批')
                     continue
-                if app.active_run(session_id) is not None:
+                if (run_id := app.active_run(session_id)) is not None:
                     try:
                         receipt_before = display.control_receipt_count('follow_up') if display is not None else 0
-                        app.control(session_id, 'follow_up', text=text)
+                        app.control(session_id, 'follow_up', text=text, run_id=run_id)
                     except ServiceError as error:
                         if error.code not in ('stale_run', 'session_busy'):
                             pending_input.append(text)
-                            emit(f'控制请求结果未确认（{error.code}）；内容保留，请核对状态后再决定是否发送。')
+                            report_command_failure(error, '跟进消息', emit)
+                            emit('内容已保留。')
                             continue
                         if worker is not None: worker.join()
                     else:
@@ -378,14 +380,15 @@ def main(argv: list[str] | None = None) -> int:
             if app.pending_approvals(session_id):
                 emit('当前有待审批工具调用，请先处理审批')
                 continue
-            if app.active_run(session_id) is not None:
+            if (run_id := app.active_run(session_id)) is not None:
                 try:
                     receipt_before = display.control_receipt_count('steering') if display is not None else 0
-                    app.control(session_id, 'steering', text=line)
+                    app.control(session_id, 'steering', text=line, run_id=run_id)
                 except ServiceError as error:
                     if error.code not in ('stale_run', 'session_busy'):
                         pending_input.append(line)
-                        emit(f'控制请求结果未确认（{error.code}）；内容保留，请核对状态后再决定是否发送。')
+                        report_command_failure(error, '补充消息', emit)
+                        emit('内容已保留。')
                         continue
                     if worker is not None: worker.join()
                 else:

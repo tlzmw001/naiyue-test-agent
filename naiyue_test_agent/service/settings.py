@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from naiyue_test_agent import __version__
 from naiyue_test_agent.config_paths import get_agent_dir, get_models_path
@@ -72,6 +72,12 @@ class ServiceOptions(BaseModel):
     max_receipts: int = Field(default=4096, gt=0)
     receipt_cache_bytes: int = Field(default=8 * 1024 * 1024, ge=1024)
     max_frame_bytes: int = Field(default=1024 * 1024, ge=1024)
+
+    @model_validator(mode='after')
+    def check_receipt_budget(self):
+        if self.receipt_cache_bytes < self.max_frame_bytes:
+            raise ValueError('Receipt storage must fit one maximum response frame')
+        return self
 
     @field_validator('data_dir', 'config_path', 'settings_path', 'frontend_dist')
     @classmethod

@@ -59,6 +59,7 @@ class AppSettings(BaseModel):
     session_title_max_chars: int = Field(default=40, gt=0, le=120)
     max_active_runs: int = Field(default=10, gt=0)
     web_event_cache_bytes: int = Field(default=4194304, gt=0)
+    web_receipt_ttl_seconds: int = Field(default=300, gt=0, strict=True)
     default_active_tools: tuple[str, ...] | None = None
     storage: StorageSettings = Field(default_factory=StorageSettings)
     image_inputs: ImageInputSettings = Field(default_factory=ImageInputSettings)
@@ -112,7 +113,7 @@ def load_settings(path: str | Path | None = None) -> AppSettings:
         raise ValueError('Permission settings could not be read or parsed') from error
     if {'sandbox', 'delivery'} & set(raw):
         raise ValueError('unsupported_legacy_sandbox_configuration')
-    if set(raw) - {'session_title_max_chars', 'max_active_runs', 'web_event_cache_bytes', 'default_active_tools', 'tools', 'permissions', 'process', 'tool_output', 'shell_tasks', 'storage', 'projects', 'progress', 'subagents', 'usage_persistence', 'diagnostics', 'checkpoint_retention', 'network', 'model_network', 'mcp', 'tool_retry', 'memory', 'image_inputs', 'cloud_tasks', 'cache_cleanup'}:
+    if set(raw) - {'session_title_max_chars', 'max_active_runs', 'web_event_cache_bytes', 'web_receipt_ttl_seconds', 'default_active_tools', 'tools', 'permissions', 'process', 'tool_output', 'shell_tasks', 'storage', 'projects', 'progress', 'subagents', 'usage_persistence', 'diagnostics', 'checkpoint_retention', 'network', 'model_network', 'mcp', 'tool_retry', 'memory', 'image_inputs', 'cloud_tasks', 'cache_cleanup'}:
         raise ValueError('Unknown runtime settings section')
     try:
         memory_raw = raw.get('memory', {})
@@ -175,6 +176,11 @@ def load_settings(path: str | Path | None = None) -> AppSettings:
     if type(web_event_cache_bytes) is not int or web_event_cache_bytes <= 0:
         logger.warning('web_event_cache_bytes_fallback reason=invalid')
         web_event_cache_bytes = AppSettings.model_fields['web_event_cache_bytes'].default
+    receipt_ttl_default = AppSettings.model_fields['web_receipt_ttl_seconds'].default
+    web_receipt_ttl_seconds = raw.get('web_receipt_ttl_seconds', receipt_ttl_default)
+    if type(web_receipt_ttl_seconds) is not int or web_receipt_ttl_seconds <= 0:
+        logger.warning('web_receipt_ttl_seconds_fallback reason=invalid')
+        web_receipt_ttl_seconds = receipt_ttl_default
     try:
         tools = BuiltinToolSettings.model_validate(raw.get('tools', {}))
     except ValidationError:
@@ -214,7 +220,7 @@ def load_settings(path: str | Path | None = None) -> AppSettings:
                             default_active_tools=default_active_tools,
                             progress=progress, usage_persistence=usage_persistence,
                             subagents=raw.get('subagents', ()), max_active_runs=max_active_runs,
-                            web_event_cache_bytes=web_event_cache_bytes, diagnostics=diagnostics,
+                            web_event_cache_bytes=web_event_cache_bytes, web_receipt_ttl_seconds=web_receipt_ttl_seconds, diagnostics=diagnostics,
                             checkpoint_retention=checkpoint_retention,
                             session_title_max_chars=title_chars)
     except ValidationError as error:

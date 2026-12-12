@@ -32,7 +32,7 @@ it('discovers a run started elsewhere after opening an idle session', async () =
   await act(async () => vi.advanceTimersByTimeAsync(3000));
   expect(view.result.current.run?.run_id).toBe('remote');
   expect(events).toHaveBeenCalledTimes(1);
-  expect(api.prepare).toHaveBeenCalledTimes(1);
+  expect(api.prepare).not.toHaveBeenCalled();
   expect(api.start).not.toHaveBeenCalled(); expect(api.recover).not.toHaveBeenCalled();
   view.unmount();
   expect(events.mock.calls[0][2].aborted).toBe(true);
@@ -54,14 +54,14 @@ it('also finds a short completed remote run and preserves the local draft', asyn
 it('aborts an idle read when navigating and ignores its late result', async () => {
   const { api, row } = fixture();
   let finish!: (value: SessionView) => void;
-  vi.mocked(api.session).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
   const view = renderHook(() => useConversation(api));
   await act(async () => {});
   await act(async () => view.result.current.selectSession('s'));
+  vi.mocked(api.session).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   await act(async () => vi.advanceTimersByTimeAsync(3000));
-  vi.mocked(api.prepare).mockResolvedValue({ ...row, session_id: 'other' });
+  vi.mocked(api.session).mockResolvedValue({ ...row, session_id: 'other' });
   await act(async () => view.result.current.selectSession('other'));
-  expect(vi.mocked(api.session).mock.calls[0][1]?.aborted).toBe(true);
+  expect(vi.mocked(api.session).mock.calls[1][1]?.aborted).toBe(true);
   await act(async () => finish({ ...row, conversation_revision: 9 }));
   expect(view.result.current.session?.session_id).toBe('other');
 });

@@ -46,13 +46,20 @@ class RunAPI:
         self._sessions.require(session_id).controls.follow_up(text)
 
     def queue_input(self, session_id, message, *, kind, replace_ids=()):
+        self._queue_with_receipt(session_id, message, kind=kind, replace_ids=replace_ids)
+
+    def _check_input_receipt(self, session_id, run_id, command_identity, limit):
+        self._owner.check_controls_open()
+        self._sessions.require(session_id).controls.check_input_receipt(run_id, command_identity, limit)
+
+    def _queue_with_receipt(self, session_id, message, *, kind, replace_ids=(), receipt=None):
         from naiyue_test_agent.model_access.messages import content_text
         self._owner.check_controls_open()
         actor=self._sessions.require(session_id)
         if isinstance(message.content,list):
             self._check_image_model(actor)
         method=actor.controls.steer if kind=='steering' else actor.controls.follow_up
-        method(content_text(message.content) + ('\n[图片已保留，可在 Web 待发送列表查看。]' if isinstance(message.content,list) else ''),content=message.content,replace_ids=replace_ids)
+        method(content_text(message.content) + ('\n[图片已保留，可在 Web 待发送列表查看。]' if isinstance(message.content,list) else ''),content=message.content,replace_ids=replace_ids,receipt=receipt)
 
     def validate_pending(self, session_id, identities):
         self._owner.check_open()
@@ -111,7 +118,7 @@ class RunAPI:
             self._owner.check_admission_open()
             return actor.approvals.submit_subagent_approval(approval_batch_id=approval_batch_id, decisions=decisions, origin_run_id=origin_run_id, remember_approved=remember_approved)
 
-    async def _execute(self, session_id, value, resume, run_id, max_concurrency, *, remember_approved=None, stop=False, compact=False, expected_conversation_revision=None):
+    async def _execute(self, session_id, value, resume, run_id, max_concurrency, *, remember_approved=None, stop=False, compact=False, expected_conversation_revision=None, command_identity=None, admitted=None):
         with self._owner.operation():
             from naiyue_test_agent.agent_runtime.tool_execution.async_batch import validate_tool_concurrency
             validate_tool_concurrency(max_concurrency)
@@ -129,7 +136,12 @@ class RunAPI:
             method = self._sessions.aresume_tool_approval if resume else self._sessions.arun
             return await method(self._agent, session_id, value, run_id=run_id, max_concurrency=max_concurrency, prepared_admission=prepared,
                                 **({'remember_approved': remember_approved, 'stop': stop} if resume else
-                                   {'expected_conversation_revision': expected_conversation_revision}))
+                                   {'expected_conversation_revision': expected_conversation_revision,
+                                    **({'command_identity': command_identity, 'admitted': admitted} if command_identity else {})}))
+
+    async def _start_with_receipt(self, session_id, messages, *, command_identity, admitted, expected_conversation_revision):
+        return await self._execute(session_id, messages, False, None, 4,
+            expected_conversation_revision=expected_conversation_revision, command_identity=command_identity, admitted=admitted)
 
     async def start(self, session_id, messages, *, max_concurrency=4, expected_conversation_revision=None,run_id=None):
         with self._owner.operation():

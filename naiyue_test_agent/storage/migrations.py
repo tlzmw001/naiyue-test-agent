@@ -10,6 +10,7 @@ from naiyue_test_agent.storage.observability_sql import model_usage_storage, dia
 from naiyue_test_agent.storage import subagent_sql as subagent_storage
 from naiyue_test_agent.storage.memory_sql import memory_schema, memory_lifecycle_schema, memory_overview_store, memory_evidence_schema, memory_time_schema
 from . import execution_storage, cloud_local, cloud_receive, cloud_delivery
+from .request_admission_schema import has_request_admissions, initialize_request_admissions
 
 
 logger = logging.getLogger(__name__)
@@ -73,6 +74,7 @@ def _migrate_chat_schema(connection):
 
 def initialize_store(connection, database_path, *, existing):
     source, backup_id = None, None
+    admissions_present = False
     if existing:
         try:
             source = read_schema_version(connection)
@@ -80,9 +82,13 @@ def initialize_store(connection, database_path, *, existing):
                 raise ValueError('unsupported_store_schema')
         except Exception as error:
             _failure(connection, database_path, 'unsupported_store_schema', 'source_validation', source, None, error)
-        if source < CURRENT_SCHEMA:
+        try:
+            admissions_present = has_request_admissions(connection)
+        except Exception as error:
+            _failure(connection, database_path, 'migration_failed', 'request_admission_validation', source, None, error)
+        if source < CURRENT_SCHEMA or not admissions_present:
             try:
-                manifest = create_backup(connection, database_path, target_schema=CURRENT_SCHEMA)
+                manifest = create_backup(connection, database_path, target_schema=max(source, CURRENT_SCHEMA))
                 backup_id = manifest['backup_id']
             except Exception as error:
                 _failure(connection, database_path, 'backup_failed', 'backup', source, None, error)
@@ -125,3 +131,8 @@ def initialize_store(connection, database_path, *, existing):
             if not existing or source >= CURRENT_SCHEMA or current is not None and current >= target:
                 raise
             _failure(connection, database_path, 'migration_failed', f'schema_{target}', source, backup_id, error)
+    if not admissions_present:
+        try:
+            initialize_request_admissions(connection)
+        except Exception as error:
+            _failure(connection, database_path, 'migration_failed', 'request_admission', source, backup_id, error)

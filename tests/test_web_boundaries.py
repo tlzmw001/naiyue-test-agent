@@ -67,18 +67,20 @@ def test_public_assets_do_not_expose_workspace_or_config(monkeypatch, tmp_path):
     asyncio.run(scenario())
 
 
-def test_request_window_is_bounded_without_eviction_replays(monkeypatch, tmp_path):
+def test_accepted_message_replays_without_using_delivery_history_capacity(monkeypatch, tmp_path):
     async def scenario():
-        model = StreamingToolModel(replies=[AIMessage(content='answer')])
+        model = StreamingToolModel(replies=[AIMessage(content='answer'), AIMessage(content='next answer')])
         async with web_client(monkeypatch, tmp_path, model, max_receipts=1) as (client, app):
             session = (await client.post('/api/v1/scopes/chats/sessions', json={'model_id': 'A'})).json()['session_id']
             body = request('first')
             first = await client.post(f'/api/v1/scopes/chats/sessions/{session}/runs', json=body)
             await client.get(f'/api/v1/scopes/chats/runs/{first.json()["run_id"]}/events')
-            blocked = await client.post(f'/api/v1/scopes/chats/sessions/{session}/runs', json=request('next'))
-            assert blocked.status_code == 409 and blocked.json()['error']['code'] == 'request_window_full'
+            next_run = await client.post(f'/api/v1/scopes/chats/sessions/{session}/runs', json=request('next'))
+            assert next_run.status_code == 202 and next_run.json()['run_id'] != first.json()['run_id']
+            await app.state.delivery.wait(next_run.json()['run_id'])
             duplicate = await client.post(f'/api/v1/scopes/chats/sessions/{session}/runs', json=body)
-            assert duplicate.json() == first.json() and len(model.seen) == 1
+            assert duplicate.json() == first.json() and len(model.seen) == 2
+            assert app.state.delivery.receipts == {}
     asyncio.run(scenario())
 
 

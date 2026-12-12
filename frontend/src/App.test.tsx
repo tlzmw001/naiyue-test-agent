@@ -179,7 +179,7 @@ it('collapses with Escape after the context shortcut jumps into an already open 
   vi.mocked(api.sessions).mockResolvedValue([{ ...await api.session('s'), title: '已有会话' }]);
   render(<App api={api} />);
   fireEvent.click(await screen.findByRole('button', { name: '已有会话 A' }));
-  await waitFor(() => expect(api.prepare).toHaveBeenCalledWith('s'));
+  await waitFor(() => expect(api.session).toHaveBeenCalledWith('s', expect.any(AbortSignal)));
   fireEvent.click(screen.getByRole('button', { name: '打开辅助侧栏' }));
   const context = screen.getByRole('button', { name: '查看上下文构成' });
   fireEvent.click(context);
@@ -204,7 +204,7 @@ it('renders an empty conversation, then sends a real input and keeps editor avai
   fireEvent.change(input, { target: { value: 'steering' } });
   fireEvent.change(screen.getByRole('combobox', { name: '发送方式' }), { target: { value: 'steering' } });
   fireEvent.click(screen.getByRole('button', { name: '发送消息' }));
-  await waitFor(() => expect(api.control).toHaveBeenCalledWith('r', 'steering', 'steering'));
+  await waitFor(() => expect(api.control).toHaveBeenCalledWith('r', 'steering', 'steering', 'root', undefined, undefined, [], [], expect.any(String)));
 });
 
 it('retains input during stop, without automatically starting another run', async () => {

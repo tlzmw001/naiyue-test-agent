@@ -10,7 +10,17 @@ logger = logging.getLogger(__name__)
 
 def report_command_failure(error, action, write):
     logger.warning('cli_command_failed action=%s code=%s', action, error.code)
-    if error.code in ('stale_approval', 'stale_run', 'session_busy', 'approval_required',
+    if error.code == 'request_window_full':
+        reason = {
+            'in_flight': '其他请求正在处理',
+            'control_busy': '另一次停止正在处理',
+            'service_count': '服务保留的请求记录已满',
+            'service_bytes': '服务的响应保留空间已满',
+            'delivery_count': '当前聊天或项目的请求记录已满',
+            'run_input_count': '本次运行的补充消息已达上限',
+        }.get(error.reason, '服务请求容量已满')
+        write(f'{action}本次未获准入（{reason}），请查询当前状态后再决定是否重试。')
+    elif error.code in ('stale_approval', 'stale_run', 'session_busy', 'approval_required',
             'session_not_found', 'run_not_found', 'subagent_not_found', 'invalid_request',
             'invalid_request_id', 'request_id_conflict', 'unauthorized', 'invalid_origin', 'invalid_host'):
         write(f'{action}请求未被接受（{error.code}），请查询当前状态。')

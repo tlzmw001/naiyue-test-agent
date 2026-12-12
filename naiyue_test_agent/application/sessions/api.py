@@ -7,6 +7,10 @@ class SessionAPI:
         self._owner, self._sessions, self._persistence = owner, sessions, persistence
         self._agent, self._metadata = agent, metadata
 
+    async def _message_admission(self, session_id, request_id):
+        with self._owner.operation():
+            return await run_blocking(self._persistence.storage.sessions.message_admission, session_id, request_id, check_legacy=True)
+
     async def select_thinking(self, session_id, model_id, level):
         with self._owner.operation():
             await run_blocking(self._sessions.require(session_id).select_thinking, model_id, level)
@@ -66,17 +70,13 @@ class SessionAPI:
         with self._owner.operation():
             return await run_blocking(self._sessions.create_session, model_id)
 
+    async def _creation_receipt(self, request_id):
+        with self._owner.operation():
+            return await run_blocking(self._persistence.storage.sessions.creation_receipt, request_id)
 
-
-
-
-
-
-
-
-
-
-
+    async def _create_with_receipt(self, model_id, workspace_root, command_identity):
+        with self._owner.operation():
+            return await run_blocking(self._sessions._create_with_receipt, model_id, workspace_root, command_identity)
 
     async def create_workspace(self, model_id, workspace_root):
         with self._owner.operation():

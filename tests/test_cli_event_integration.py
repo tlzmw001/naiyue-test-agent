@@ -245,12 +245,12 @@ def test_cli_backend_tool_selection_and_approval_displays_full_command(
                         lambda _path: ModelCatalog('A', {'A': model}))
     from terminal_service_helpers import capture_hosts
     def install(host, options):
-        create = host.sessions.create_workspace
-        async def create_selected(model_id, root):
-            sid = await create(model_id, root)
+        create = host.sessions._create_with_receipt
+        async def create_selected(model_id, root, command_identity):
+            sid = await create(model_id, root, command_identity)
             await host.sessions.select_tools(sid, [*host.sessions.active_tools(sid), 'bash'])
             return sid
-        host.sessions.create_workspace = create_selected
+        host.sessions._create_with_receipt = create_selected
     capture_hosts(monkeypatch, install)
     inputs = iter(('run shell', ':approve', ':quit'))
     target = tmp_path / 'result.txt'

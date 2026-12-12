@@ -139,7 +139,9 @@ async def test_start_wait_outside_registration_lock_does_not_block_other_session
             if observation == 'missing':
                 assert (await waiting).status_code == (await duplicate).status_code == 503
                 key = (a, body['request_id'])
-                assert key in web.state.delivery.pending_receipts
+                assert key not in web.state.delivery.pending_receipts
+                store = web.state.service.application.sessions._persistence.storage.sessions
+                assert store.message_admission(*key) is not None
                 assert (await client.post(f'/api/v1/scopes/chats/sessions/{a}/runs', json=body)).status_code == 503
                 assert len(model.requests[a]) == 1
         finally:

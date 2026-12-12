@@ -81,7 +81,7 @@ def _messages(snapshot):
     return messages
 
 
-async def collect_chat_updates(agent, storage, session_id, *, snapshot=None, previous=()):
+async def collect_chat_updates(agent, storage, session_id, *, snapshot=None, previous=(), skip_unchanged=False):
     """Return candidates; only the storage owner's finish transaction commits them.
 
     `previous` carries pre-recovery candidates across the three state updates;
@@ -146,6 +146,8 @@ async def collect_chat_updates(agent, storage, session_id, *, snapshot=None, pre
                         if key not in scopes:
                             scopes[key] = child['agent_path']
                             queue.append((key, child['agent_path']))
+            if skip_unchanged and old is None and head and identity == head['checkpoint_id']:
+                continue
             updates.append(ChatUpdate(thread_id, '', agent_path, old.expected_revision if old else
                                       head['revision'] if head else 0, identity, tuple(candidates.values()),
                                       latest.values.get('run_stopped') is True, tuple(boundaries.values())))
