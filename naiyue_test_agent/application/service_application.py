@@ -3,10 +3,16 @@ import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
 import logging
 
+import httpx
+import httpx2
+
 from naiyue_test_agent import application
 from naiyue_test_agent.agent_runtime.async_utils import acquire_blocking, await_settled, run_blocking
 from naiyue_test_agent.config_paths import get_data_dir
 from .core import Application
+from .model_settings.editor import ModelSettings, invalid
+from .model_settings import local_file as model_settings_file
+from naiyue_test_agent.model_access import ModelConfigError, catalog_from_configuration
 from .projects.cache_cleanup_operation import CacheCleanup
 from .lifetime import ApplicationLifetime, _register_cleanup
 from .memory.personal_memory import PersonalMemory
@@ -41,6 +47,7 @@ class DeferredModels:
         self.network = network
         self.catalog = LiveModelCatalog(self)
         self._lock = asyncio.Lock()
+        self.editor = ModelSettings(config_path)
 
     async def get(self):
         async with self._lock:
@@ -52,7 +59,8 @@ class DeferredModels:
         await self.get()
         return self.catalog
 
-    async def refresh(self, settings, admission, *, background_busy=lambda: False, memory_available=True):
+    async def refresh(self, settings, admission, *, background_busy=lambda: False, memory_available=True,
+                      save=None, frame_limit=None):
         from naiyue_test_agent.agent_runtime.model_usage_observation import install_model_usage_callback
 
         def validate(candidate):
@@ -63,7 +71,12 @@ class DeferredModels:
             if auto is not None:
                 required.extend((auto.fast_model_id, auto.detailed_model_id))
             for identity in filter(None, required):
-                candidate.get(identity)
+                try:
+                    candidate.get(identity)
+                except ModelConfigError:
+                    if save is not None:
+                        raise invalid('referenced_model_missing') from None
+                    raise
             install_model_usage_callback(candidate, http_attempt_limit=settings.diagnostics.max_pending_events)
 
         previous = None
@@ -72,30 +85,71 @@ class DeferredModels:
             if admission.active_count() or background_busy():
                 raise ModelRefreshBusy
 
-        def publish(candidate):
+        temporary = None
+
+        def check_revision():
+            self.editor.check_revision(save.revision, self.editor.raw())
+
+        async def publish(candidate):
             nonlocal previous
             validate(candidate)
+            if save is not None:
+                await run_blocking(check_revision)
             with admission.lock:
                 check_idle()
+                if temporary is not None:
+                    model_settings_file.replace(temporary, self.editor.path)
                 previous, self.value = self.value, candidate
 
         async with self._lock:
             with admission.lock:
                 check_idle()
-            current = await self._prepare(publish)
-            if previous is not None and previous is not current:
+            parsed = None
+            if save is not None:
+                data, parsed = await run_blocking(self.editor.candidate, save.revision, save.change)
+                raw = self.editor.encode(data)
+                revision = self.editor.view(frame_limit, raw=raw, data=data)['revision']
+                temporary = await acquire_blocking(
+                    model_settings_file.stage, self._discard_staged, self.editor.path, raw)
+            try:
+                await self._prepare(publish, parsed=parsed)
+                warning = None if save is None else await run_blocking(
+                    model_settings_file.sync_after_publish, self.editor.path)
+            finally:
                 try:
-                    await await_settled(previous.aclose())
-                except Exception as error:
-                    logger.warning('retired_model_cleanup_failed error_type=%s', type(error).__name__)
+                    if temporary is not None:
+                        await self._discard_staged(temporary)
+                finally:
+                    if previous is not None:
+                        try:
+                            await await_settled(previous.aclose())
+                        except Exception as error:
+                            logger.warning('retired_model_cleanup_failed error_type=%s', type(error).__name__)
+            if save is not None:
+                return dict(request_id=save.request_id, revision=revision, applied=True,
+                            **({'warning': warning} if warning else {}))
 
-    async def _prepare(self, on_prepared=None):
-        value = await acquire_blocking(application.load_model_catalog, lambda item: item.aclose(), self.config_path)
+    async def _discard_staged(self, path):
+        await run_blocking(model_settings_file.remove_staged, path)
+
+    async def _prepare(self, on_prepared=None, *, parsed=None):
+        factory, source = ((application.load_model_catalog, self.config_path) if parsed is None
+                           else (catalog_from_configuration, parsed))
+        value = await acquire_blocking(factory, lambda item: item.aclose(), source)
         try:
             options = {} if self.network is None else {'network': self.network}
-            await run_blocking(value.prepare_async_clients, **options)
+            try:
+                await run_blocking(value.prepare_async_clients, **options)
+            except (httpx.InvalidURL, httpx2.InvalidURL):
+                if parsed is not None:
+                    raise invalid('provider_url_invalid') from None
+                raise
+            except ValueError:
+                if parsed is not None:
+                    raise invalid('model_construction_failed') from None
+                raise
             if on_prepared is not None:
-                on_prepared(value)
+                await on_prepared(value)
         except BaseException:
             try:
                 await await_settled(value.aclose())
@@ -144,6 +198,29 @@ async def open_service_application(config_path, *, tools, system_prompt, respons
         with owner.operation():
             await models.refresh(settings, admission, background_busy=background_busy,
                                  memory_available=any(spec.tool.name == 'memory' for spec in tools))
+    async def model_config_view(frame_limit):
+        with owner.operation():
+            async with models._lock:
+                return await run_blocking(models.editor.view, frame_limit)
+
+    async def save_model_config(command, frame_limit):
+        with owner.operation():
+            return await models.refresh(settings, admission, background_busy=background_busy,
+                memory_available=any(spec.tool.name == 'memory' for spec in tools),
+                save=command, frame_limit=frame_limit)
+
+    async def test_model_config(command, *, timeout, output_tokens):
+        from .model_settings.connection_test import probe_connection
+        with owner.operation():
+            async with models._lock:
+                data, _ = await run_blocking(models.editor.candidate, command.revision, command.change,
+                                             target=command.test_model_id)
+            return await probe_connection(data, command.test_model_id, network=settings.model_network,
+                                          timeout=timeout, output_tokens=output_tokens)
+
+    app.test_model_config = test_model_config
+    app.model_config_view = model_config_view
+    app.save_model_config = save_model_config
     app.refresh_models = refresh_models
     app.cache_cleanup = CacheCleanup(owner, hosts, settings.cache_cleanup)
     primary = None

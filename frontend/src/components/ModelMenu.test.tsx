@@ -45,3 +45,13 @@ it('distinguishes a saved model missing from the current catalog from available 
   expect(screen.getByRole('radio', { name: 'retired（当前不可用）' })).toHaveProperty('disabled', true);
   expect(screen.getByRole('radio', { name: 'A' })).toHaveProperty('disabled', false);
 });
+it('allows replacing a saved invalid reasoning level with the configured default', () => {
+  const selectThinking = vi.fn();
+  render(<ModelMenu models={['A']} model="A" level="high"
+    options={{ default_level: 'model_default', supported_levels: [] }} open disabled={false}
+    toggle={vi.fn()} close={vi.fn()} selectModel={vi.fn()} selectThinking={selectThinking} />);
+  expect(screen.getByText(/已保存的档位 high 当前不可用/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('radio', { name: '配置默认' }));
+  expect(selectThinking).toHaveBeenCalledOnce();
+  expect(selectThinking).toHaveBeenCalledWith('model_default');
+});

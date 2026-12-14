@@ -1,3 +1,4 @@
+import { ModelSettingsApi } from './modelSettingsApi';
 import { CacheCleanupApi } from './cacheCleanupApi';
 import type { ImageUpload, ImageConfiguration, ImageMetadata, PendingImageInput } from './imageTypes';
 import { CloudApi } from './cloudApi';
@@ -51,6 +52,7 @@ export function browserConnection(): BrowserConnection {
 export class WebApi {
   constructor(private token: string, readonly scopeId = 'chats', readonly instanceId?: string) {}
 
+  modelSettings() { return new ModelSettingsApi((path, init) => this.response(path, init, true)); }
   cacheCleanup() { return new CacheCleanupApi((path, init) => this.response(path, init, true)); }
   forScope(scopeId: string) { return new WebApi(this.token, scopeId, this.instanceId); }
   async projects(signal?: AbortSignal): Promise<ProjectCatalog> {

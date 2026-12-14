@@ -97,3 +97,36 @@ def test_expired_bootstrap_rotates_credentials_without_changing_same_generation_
         assert renewed.models==b.models and renewed.token!=b.token
         assert r.registry.get_task(b.task_id).model_profile_id==b.models.profile_id
         assert renewed.models.profile_id!=r.models.profile.profile_id
+
+
+def test_inline_anthropic_upstream_preserves_profile_and_rejects_two_sources(tmp_path):
+    config, data = model_settings(tmp_path)
+    proxy = config.model_proxy
+    address = 'https://gateway.example.invalid/anthropic'
+    old = proxy.model_copy(update={'upstreams': {**proxy.upstreams, 'a': address}})
+    with open_cloud_runtime(config.model_copy(update={'model_proxy': old})) as runtime:
+        profile = runtime.models.profile.profile_id
+    data['providers']['a']['base_url'] = address + '/'
+    proxy.config_path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match='model_upstream_configuration'):
+        with open_cloud_runtime(config.model_copy(update={'model_proxy': old})):
+            pass
+    new = old.model_copy(update={'upstreams': {key: url for key, url in old.upstreams.items() if key != 'a'}})
+    with open_cloud_runtime(config.model_copy(update={'model_proxy': new})) as runtime:
+        route = next(route for route in runtime.models.routes.values() if route.kind == 'anthropic')
+        assert (route.upstream, route.path) == (address, 'v1/messages')
+        assert runtime.models.profile.profile_id == profile
+        assert address not in runtime.models.profile.model_dump_json()
+    catalog = load_model_catalog(proxy.config_path)
+    assert str(catalog.get(route.model_id).anthropic_api_url).rstrip('/') == address
+
+
+def test_cloud_rejects_invalid_inline_anthropic_host_at_startup(tmp_path):
+    config, data = model_settings(tmp_path)
+    proxy = config.model_proxy
+    data['providers']['a']['base_url'] = 'https://😄.invalid'
+    proxy.config_path.write_text(json.dumps(data))
+    proxy = proxy.model_copy(update={'upstreams': {'o': proxy.upstreams['o']}})
+    with pytest.raises(ValueError):
+        with open_cloud_runtime(config.model_copy(update={'model_proxy': proxy})):
+            pass

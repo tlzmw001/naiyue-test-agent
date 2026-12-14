@@ -138,7 +138,7 @@ connection必填endpoint、owner_authority、owner_token、instance_id；默认t
 
 ### 新增：开发机cloud.json
 
-这是独立Coordinator配置，不嵌入本地settings.toml。必填data_dir、owner_listen、task_listen、owner_token、task_token_ttl_seconds；实际执行还需要backend.endpoint/backend_id/api_key、真实templates回执、model_proxy.config_path。原生OpenAI/Anthropic provider按ID配置model_proxy.upstreams；兼容/ollama沿模型配置base_url。
+这是独立Coordinator配置，不嵌入本地settings.toml。必填data_dir、owner_listen、task_listen、owner_token、task_token_ttl_seconds；实际执行还需要backend.endpoint/backend_id/api_key、真实templates回执、model_proxy.config_path。原生 OpenAI 连接按 ID 填写 `model_proxy.upstreams`。Anthropic 可在私有模型文件写 HTTPS `base_url`，也可沿用 `upstreams`，同一 ID 只填一处。兼容 OpenAI 和 Ollama 沿模型文件 `base_url`。先升级 Coordinator 再使用新写法。参见[云端选址、轮换与旧任务处理](cloud-models.md)。
 
 | 原概念 | 新位置与默认 |
 | --- | --- |
@@ -165,7 +165,7 @@ UpdateSettings默认channel=stable、auto_activate=true、max_cache_bytes=2GiB�
 
 ### 保持不变
 
-models.json格式与受控示例相对v0.5.6无变化；memory设置未新增字段或改默认值；storage.data_dir仍是已有配置。官方受控示例为docs/examples/settings.example.toml及models.example.json，个人settings.full.toml不是版本对比基准。
+本节记录相对 v0.5.6 的历史基线。当前 Anthropic 地址写法见[云端模型配置](cloud-models.md)。memory设置未新增字段或改默认值；storage.data_dir仍是已有配置。官方受控示例为docs/examples/settings.example.toml及models.example.json，个人settings.full.toml不是版本对比基准。
 
 ## 5. S11 R4候选 → 正式0.5.7
 

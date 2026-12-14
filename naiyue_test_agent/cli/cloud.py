@@ -4,6 +4,7 @@ import logging
 from pathlib import Path
 
 from naiyue_test_agent.contracts.cloud_tasks import CloudError
+from naiyue_test_agent.contracts.cloud_models import DuplicateModelUpstream
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,8 @@ def main(argv=None):
         receipt = prepare_template(read_settings(args.settings, TemplateBuildSettings), args.release_id)
         print(receipt.model_dump_json(indent=2))
         return 0
+    except DuplicateModelUpstream:
+        parser.error('同一连接的地址只能填写在模型文件或 upstreams 一处')
     except CloudError as error:
         parser.error(error.code)
     except (ValueError, OSError) as error:

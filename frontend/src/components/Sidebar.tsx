@@ -1,4 +1,4 @@
-import LocalSettingsMenu from './LocalSettingsMenu';
+import LocalSettingsMenu, { type OpenLocalSettings } from './LocalSettingsMenu';
 import { Fragment, useEffect, useId, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import type { ReactNode } from 'react';
@@ -26,7 +26,7 @@ export default function Sidebar({ rows, selected, open, disabled, managing, onNe
   remove: (id: string, reportFailure: (text: string) => void) => Promise<boolean>; reorder: (ids: string[]) => Promise<boolean>;
   navigation?: (current: ReactNode) => ReactNode; scopeName?: string; scopeId?: string;
   loading?: boolean; failure?: string; retry?: () => void;
-  openLocalSettings?: (trigger: HTMLButtonElement) => void;
+  openLocalSettings?: OpenLocalSettings;
   currentSession?: SessionView; currentRun?: RunView | null;
 }) {
   const [menu, setMenu] = useState<{ row: SessionRow; x: number; y: number } | null>(null);
@@ -201,7 +201,7 @@ export default function Sidebar({ rows, selected, open, disabled, managing, onNe
           </section>;
         })}</div>)}
       </nav>
-      {openLocalSettings && <div className={sidebar.footer}><LocalSettingsMenu openCleanup={openLocalSettings} /></div>}
+      {openLocalSettings && <div className={sidebar.footer}><LocalSettingsMenu open={openLocalSettings} /></div>}
       {!collapsed && <SidebarResizeHandle side="navigation" />}
     </aside>
     {menu && <SessionMenu key={menu.row.session_id} row={menu.row} title={title(menu.row)} x={menu.x} y={menu.y}

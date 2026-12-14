@@ -42,7 +42,7 @@ CLI统一用 `--settings C:/private/connections.json --profile development`，�
 
 ### 模型窗口、压缩与用量校准
 
-`settings.toml` 管理本机工具、权限、存储及网络。窗口和压缩预算按模型配置在 `models.json` 的 `models.<id>` 条目中。本机界面保存新模型配置后可手动刷新，前台运行或后台记忆任务占用模型时需等它们结束。会话原选项失效时可打开历史并改选。Coordinator 模型配置按服务启动方式加载。
+`settings.toml` 管理本机工具、权限、存储及网络。窗口和压缩预算按模型配置在 `models.json` 的 `models.<id>` 条目中。本机界面「保存并应用」会热更新目录。手工改文件后从模型配置窗口点「从文件重新加载」。前台运行或后台记忆任务占用模型时需等它们结束。会话原选项失效时可打开历史并改选。Coordinator 模型配置按服务启动方式加载。
 
 | 字段 | 默认值和作用 |
 | --- | --- |
@@ -227,7 +227,7 @@ Windows 本机 SDK 初次构造仍可能先解析进程原有代理变量。如�
 | `git_timeout_seconds` (result_limits.git_timeout_seconds) | 单次Git子进程超时秒数。 |
 | `model_proxy` (model_proxy) | 仅Coordinator装配的模型代理配置。 |
 | `config_path` (model_proxy.config_path) | 开发机私有models.json绝对路径；沿既有models示例配置。 |
-| `upstreams` (model_proxy.upstreams) | 原生provider ID到固定上游根地址；兼容provider沿models base_url；不填写任意任务URL。 |
+| `upstreams` (model_proxy.upstreams) | 为私有模型文件中被引用且未写地址的连接填写固定服务根。原生 OpenAI 走该表，Anthropic 根地址在该表和模型文件 HTTPS `base_url` 中选一处。兼容 OpenAI 与 Ollama 沿文件地址。见[云端模型配置](../../cloud-models.md)。 |
 | `max_request_bytes` (model_proxy.max_request_bytes) | 模型请求体字节预算。 |
 | `max_response_bytes` (model_proxy.max_response_bytes) | 单次响应字节上限。 |
 | `error_bytes` (model_proxy.error_bytes) | 上游错误读取字节上限，原始错误不透传。 |

@@ -11,6 +11,11 @@ from .cloud_tasks import CloudRecord,ContentId,Label
 ThinkingLevel=Literal['model_default','off','minimal','low','medium','high','xhigh','max']
 
 
+class DuplicateModelUpstream(ValueError):
+    def __init__(self):
+        super().__init__('model_upstream_configuration')
+
+
 class ModelProxySettings(BaseModel):
     model_config=ConfigDict(extra='forbid',frozen=True)
     config_path:Path

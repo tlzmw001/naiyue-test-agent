@@ -71,6 +71,8 @@ class ServiceOptions(BaseModel):
     max_read_reconnects: int = Field(default=3, ge=0, le=10)
     max_receipts: int = Field(default=4096, gt=0)
     receipt_cache_bytes: int = Field(default=8 * 1024 * 1024, ge=1024)
+    model_test_timeout_seconds: float = Field(default=30, gt=0, allow_inf_nan=False)
+    model_test_output_tokens: int = Field(default=128, gt=0)
     max_frame_bytes: int = Field(default=1024 * 1024, ge=1024)
 
     @model_validator(mode='after')

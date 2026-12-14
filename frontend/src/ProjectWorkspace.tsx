@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import App from './App';
+import ModelSettingsDialog from './components/ModelSettingsDialog';
+import type { LocalSettingsPage } from './components/LocalSettingsMenu';
+import { useModelSettings } from './useModelSettings';
 import CacheCleanupDialog from './components/CacheCleanupDialog';
 import { useCacheCleanup } from './useCacheCleanup';
 import { errorText, type WebApi } from './api';
@@ -24,10 +27,22 @@ export default function ProjectWorkspace({ api, instanceId = '' }: { api: WebApi
   const [expanded, setExpanded] = useState<Record<string, boolean>>({ [api.scopeId]: true });
   const [picker, setPicker] = useState<ProjectPickerMode>();
   const [removal, setRemoval] = useState<ProjectRow>();
-  const [cleanupOpen, setCleanupOpen] = useState(false);
-  const cleanupTrigger = useRef<HTMLButtonElement>(null);
+  const [settingsPage, setSettingsPage] = useState<LocalSettingsPage>();
+  const preferredModel = useRef<string | undefined>(undefined);
+  const modelSettings = useModelSettings(api, instanceId, settingsPage === 'models');
+  const settingsTrigger = useRef<HTMLButtonElement>(null);
   const cleanupApi = useMemo(() => api.cacheCleanup(), [api]);
-  const cleanup = useCacheCleanup(cleanupApi, instanceId, cleanupOpen);
+  const cleanup = useCacheCleanup(cleanupApi, instanceId, settingsPage === 'cleanup');
+  function closeSettings() {
+    setSettingsPage(undefined);
+    requestAnimationFrame(() => {
+      const trigger = settingsTrigger.current;
+      const active = trigger?.isConnected && !trigger.closest('[hidden]') ? trigger :
+        Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-label="本机设置"]'))
+          .find(button => !button.closest('[hidden]'));
+      active?.focus();
+    });
+  }
   const removedIds = useRef(new Set<string>());
   const clients = useMemo(() => new Map([[api.scopeId, api]]), [api]);
   const select = useCallback((scopeId: string, sessionId?: string, newSession?: boolean) => {
@@ -72,7 +87,9 @@ export default function ProjectWorkspace({ api, instanceId = '' }: { api: WebApi
     const active = selection.scopeId === scopeId;
     return <div key={scopeId} hidden={!active}>
       <App api={client} active={active} selection={active ? selection : undefined} preferences={{ theme, sendScroll }}
-        openLocalSettings={trigger => { cleanupTrigger.current = trigger; setCleanupOpen(true); }}
+        openLocalSettings={(page, trigger, model) => {
+          settingsTrigger.current = trigger; preferredModel.current = model; setSettingsPage(page);
+        }}
         scopeName={scopeName}
         projectEntry={active ? path => <div className={styles.scope} role="status" aria-label="当前项目">
           <button type="button" className={styles.projectTrigger} title={path ? `${scopeName}\n${path}` : scopeName} aria-label={`项目与位置，当前：${scopeName}`}
@@ -85,14 +102,8 @@ export default function ProjectWorkspace({ api, instanceId = '' }: { api: WebApi
           expanded={expanded} expand={(id, open) => setExpanded(values => ({ ...values, [id]: open }))}
           retry={() => setRefresh(value => value + 1)} scopeId={scopeId} select={select}>{current}</ProjectNavigation>} />
     </div>;
-  })}{cleanupOpen && <CacheCleanupDialog cleanup={cleanup} close={() => {
-    setCleanupOpen(false);
-    requestAnimationFrame(() => {
-      const trigger = cleanupTrigger.current;
-      const active = trigger?.isConnected ? trigger : document.querySelector<HTMLButtonElement>('button[aria-label="本机设置"]');
-      active?.focus();
-    });
-  }} />}{picker && <ProjectPicker api={api} mode={picker} projects={catalog} currentScope={selection.scopeId} failure={failure}
+  })}{settingsPage === 'models' && <ModelSettingsDialog key={instanceId} settings={modelSettings} preferred={preferredModel.current} close={closeSettings} />}
+    {settingsPage === 'cleanup' && <CacheCleanupDialog cleanup={cleanup} close={closeSettings} />}{picker && <ProjectPicker api={api} mode={picker} projects={catalog} currentScope={selection.scopeId} failure={failure}
     retry={() => setRefresh(value => value + 1)} close={() => setPicker(undefined)}
     select={id => { select(id); setPicker(undefined); }} added={project => {
       removedIds.current.delete(project.project_id);

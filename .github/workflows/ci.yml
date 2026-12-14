@@ -191,6 +191,25 @@ jobs:
           subprocess.check_call([*pip, 'install', '--only-binary=:all:',
                                  '-r', 'release/cloud-test-requirements.txt', str(agent), str(kit)])
           subprocess.check_call([*pip, 'check'])
+      - name: Verify model settings on the installed candidate
+        if: env.RUN_AITEST == 'true'
+        shell: python
+        run: |
+          import shutil, subprocess, sys
+          from pathlib import Path
+          suite = Path('build/model-settings-native').resolve()
+          suite.mkdir(parents=True)
+          for name in ('test_model_settings.py', 'test_model_settings_tcp.py', 'terminal_service_helpers.py'):
+              shutil.copyfile(Path('tests') / name, suite / name)
+          subprocess.check_call([sys.executable, '-I', '-X', 'utf8', '-m', 'pytest',
+                                 '-q', 'test_model_settings.py', 'test_model_settings_tcp.py',
+                                 '--junitxml=model-settings.xml'], cwd=suite)
+      - uses: actions/upload-artifact@v4
+        if: always() && env.RUN_AITEST == 'true'
+        with:
+          name: model-settings-${{ matrix.target }}
+          path: build/model-settings-native/model-settings.xml
+          if-no-files-found: warn
       - name: Verify AITest log assertions
         if: env.RUN_AITEST == 'true'
         run: python -I -X utf8 -m pytest -q scripts/release_aitest_assertions.py --junitxml=build/aitest-assertions.xml

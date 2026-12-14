@@ -31,7 +31,7 @@ export default function App({ api: supplied, active = true, selection, scopeName
   api?: WebApi; active?: boolean; selection?: ScopeSelection; scopeName?: string; scopePath?: string;
   navigation?: (current: ReactNode, newSessionDisabled: boolean) => ReactNode;
   preferences?: { theme: ReturnType<typeof useTheme>; sendScroll: ReturnType<typeof useSendScroll> };
-  openLocalSettings?: (trigger: HTMLButtonElement) => void;
+  openLocalSettings?: import('./components/LocalSettingsMenu').OpenLocalSettings;
   projectEntry?: (path?: string | null) => ReactNode;
 }) {
   const api = useMemo(() => supplied ?? (() => { const c = browserConnection(); return new WebApi(c.token, c.scopeId, c.instanceId); })(), [supplied]);
@@ -111,10 +111,10 @@ export default function App({ api: supplied, active = true, selection, scopeName
     chat.run?.preparation_phase === 'model_request' ? '正在分析历史并生成压缩摘要' : '正在压缩上下文';
   const thinkingLevel = chat.session?.thinking_level ?? chat.creation.controls.thinking_level ?? 'model_default';
   const thinkingOptions = chat.thinkingOptions[chat.model];
-  const unsupportedThinking = thinkingLevel !== 'model_default' && !!thinkingOptions &&
-    !thinkingOptions.supported_levels.includes(thinkingLevel);
-  const blocked = (!!busy && chat.run?.mode === 'compact') || (!busy && chat.session?.can_run === false) || chat.selectingSession || (!busy && (!chat.models.includes(chat.model) || unsupportedThinking)) || !!chat.run?.manual_review_required || !!chat.session?.manual_review_required || !!chat.session?.pending_approval;
-  const controlsDisabled = chat.submitting || chat.changingControls || chat.changingModel || chat.selectingSession ||
+  const unsupportedThinking = thinkingLevel !== 'model_default' && !thinkingOptions?.supported_levels.includes(thinkingLevel);
+  const modelSyncBlocked = chat.modelSync !== 'ready';
+  const blocked = modelSyncBlocked || (!!busy && chat.run?.mode === 'compact') || (!busy && chat.session?.can_run === false) || chat.selectingSession || (!busy && (!chat.models.includes(chat.model) || unsupportedThinking)) || !!chat.run?.manual_review_required || !!chat.session?.manual_review_required || !!chat.session?.pending_approval;
+  const controlsDisabled = modelSyncBlocked || chat.submitting || chat.changingControls || chat.changingModel || chat.selectingSession ||
     chat.recovering || !!chat.session?.recovery || !chat.models.length || (!chat.session && chat.creation.locked);
   const openModels = () => { setSidebarOpen(false); setModelMenu(true); };
   const labels = { running: chat.stopping ? '正在停止' : (({resources:'正在读取项目指令和 Skills',model_request:'正在准备模型请求',model:'正在请求模型',tools:'正在执行工具'} as Record<string,string>)[chat.run?.preparation_phase??'']??'正在处理'), completed: '本次运行完成', stopped: '已停止',
@@ -123,7 +123,7 @@ export default function App({ api: supplied, active = true, selection, scopeName
   return <div className={styles.app} ref={layout}>
     {active && <Sidebar rows={chat.sessions} selected={chat.session?.session_id} open={navigation}
       navigation={projectNavigation ? current => projectNavigation(current, chat.submitting || chat.changingControls || !chat.model || chat.managingSessions) : undefined} scopeName={scopeName} scopeId={api.scopeId}
-      openLocalSettings={openLocalSettings}
+      openLocalSettings={openLocalSettings && ((page, trigger) => openLocalSettings(page, trigger, chat.model))}
       currentSession={chat.session ?? undefined} currentRun={chat.run}
       loading={chat.listing.loading} failure={chat.listing.failure}
       retry={() => void chat.listing.refreshSessions().catch(() => console.warn('session_directory_retry_failed'))}
@@ -137,8 +137,7 @@ export default function App({ api: supplied, active = true, selection, scopeName
         <div className={styles.headerLeft}>
           <button ref={navigationTrigger} className={`${styles.iconButton} ${styles.mobileOnly}`} aria-label="打开会话栏" onClick={() => setNavigation(true)}><Icon name="menu" /></button>
           <ModelMenu models={chat.models} model={chat.session?.recovery ? chat.session.model_id : chat.model}
-            level={thinkingLevel} options={thinkingOptions} disabled={controlsDisabled || chat.modelRefresh.pending}
-            refresh={() => void chat.refreshModels()} refreshState={chat.modelRefresh}
+            level={thinkingLevel} options={thinkingOptions} disabled={controlsDisabled}
             open={modelMenu} toggle={() => modelMenu ? closeModel() : openModels()} close={closeModel}
             selectModel={value => void chat.selectModel(value)} selectThinking={value => void chat.selectThinking(value)} />
         </div>
@@ -176,6 +175,11 @@ export default function App({ api: supplied, active = true, selection, scopeName
         {chat.run?.manual_review_required && <span className={styles.error}>执行结果需要人工核对，当前不能继续。</span>}
         {chat.run?.incomplete && <span className={styles.error}>部分消息尚未同步</span>}
         {!background.notice && chat.notice && <span>{chat.notice}</span>}
+        {chat.modelSync === 'reading' && <span role="status">正在读取模型列表…</span>}
+        {chat.modelSync === 'failed' && <>
+          <span className={styles.error}>{chat.modelFailure}</span>
+          <button className={styles.syncButton} onClick={chat.retryModels}>重新读取模型列表</button>
+        </>}
         {compactWaiting && !background.notice && <span>已等待 {compactSeconds} 秒</span>}
         {chat.run && (chat.run.status !== 'completed' || chat.run.incomplete || chat.connection?.failed) &&
           <button className={styles.syncButton} onClick={chat.reconnect}>重新同步</button>}

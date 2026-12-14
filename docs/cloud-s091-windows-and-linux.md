@@ -153,7 +153,7 @@ sudo docker run -d --name "$CONTROL" --label nyt.spec=143-s091 --network host \
 
 本机限时检查loopback`/health`，再确认无key管理请求被拒绝。不要输出private.credentials/server.toml原文。正式Coordinator不得挂上面控制容器的socket。
 
-在`private/models-cloud.json`准备真实模型配置，格式见源码`docs/examples/models.example.json`和`docs/cloud-models.md`；只放Coordinator，不能纳入输入、模板或任务环境。原生openai/anthropic的固定上游补到`model-proxy.json`；兼容/ollama沿模型配置base_url。示意：`{"config_path":"实际绝对路径/models-cloud.json","upstreams":{}}`，原生provider需按实际provider_id填完整映射。权限600，不打印key或完整配置。需要任务代理/包源变量时，另准备私有`tool-env.json`（按`docs/cloud-network-and-dependencies.md`的values结构），只填已核准的变量；宿主CA路径不会自动出现在任务里。
+在`private/models-cloud.json`准备真实模型配置，格式见源码`docs/examples/models.example.json`和`docs/cloud-models.md`；只放Coordinator，不能纳入输入、模板或任务环境。原生 OpenAI 连接需要在 `model-proxy.json` 的 `upstreams` 补固定上游。Anthropic 可沿用 `upstreams`，也可在模型文件填 HTTPS `base_url`。同一连接只填一处，先升级 Coordinator 再用新写法。兼容 OpenAI 和 Ollama 沿模型文件地址。参见[云端地址规则与已有任务处理](cloud-models.md)。权限600，不打印key或完整配置。需要任务代理/包源变量时，另准备私有`tool-env.json`（按`docs/cloud-network-and-dependencies.md`的values结构），只填已核准的变量；宿主CA路径不会自动出现在任务里。
 
 ```bash
 "$PY" - <<'PY'

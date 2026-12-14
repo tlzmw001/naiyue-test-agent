@@ -2,10 +2,14 @@
 from dataclasses import dataclass,field
 from hashlib import sha256
 
-from naiyue_test_agent.contracts.cloud_models import RunnerModelProfile,validate_model_upstream
+from naiyue_test_agent.contracts.cloud_models import (
+    DuplicateModelUpstream, RunnerModelProfile, validate_model_upstream,
+)
 from naiyue_test_agent.contracts.cloud_events import digest
 from naiyue_test_agent.contracts.cloud_tasks import CloudError
-from naiyue_test_agent.model_access.configuration import read_model_configuration
+from naiyue_test_agent.model_access.configuration import (
+    ModelConfigError, read_model_configuration, validate_model_base_url,
+)
 
 
 @dataclass(frozen=True)
@@ -38,14 +42,25 @@ class CloudModels:
         self.thinking={key:dict(default_level=selection.selected,
             supported_levels=list(parsed.thinking_capabilities.get(key,{}).get('levels',())))
             for key,selection in parsed.thinking_selections.items()}
-        expected={v['provider_id'] for v in parsed.public_configuration['models'].values()
-            if parsed.public_configuration['providers'][v['provider_id']]['kind'] in ('openai','anthropic')}
-        if set(self.config.upstreams)!=expected:raise ValueError('model_upstream_configuration')
+        definitions = parsed.public_configuration['models']
+        expected = {definitions[model_id]['provider_id'] for model_id, definition in parsed.models.items()
+                    if 'base_url' not in definition['provider']}
+        inline = {definitions[model_id]['provider_id'] for model_id, definition in parsed.models.items()
+                  if 'base_url' in definition['provider']}
+        if inline.intersection(self.config.upstreams):
+            raise DuplicateModelUpstream()
+        if set(self.config.upstreams) != expected:
+            raise ValueError('model_upstream_configuration')
         policy={}
         for model_id,d in parsed.models.items():
             kind=d['kind'];provider=d['provider']
-            provider_id=parsed.public_configuration['models'][model_id]['provider_id']
-            upstream=validate_model_upstream(self.config.upstreams[provider_id] if kind in ('openai','anthropic') else provider['base_url'])
+            provider_id = definitions[model_id]['provider_id']
+            root = provider['base_url'] if 'base_url' in provider else self.config.upstreams[provider_id]
+            upstream = validate_model_upstream(root)
+            try:
+                validate_model_base_url(upstream, 'upstream', 'ollama', strict=True)
+            except ModelConfigError:
+                raise ValueError('invalid_model_upstream') from None
             path=('v1/messages' if kind=='anthropic' else 'api/chat' if kind=='ollama'
                 else 'responses' if d['api']=='responses' else 'chat/completions')
             route=ModelRoute(model_id,d['model_name'],kind,path,upstream,d['request_settings']['timeout'],provider.get('api_key'))

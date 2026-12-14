@@ -2,6 +2,8 @@
 import asyncio
 from collections import OrderedDict
 from hashlib import sha256
+import hmac
+import secrets
 import json
 import logging
 from time import monotonic
@@ -11,6 +13,8 @@ from pydantic import ValidationError
 from starlette.responses import JSONResponse
 
 from naiyue_test_agent.contracts.cache_cleanup import PATH as CACHE_CLEANUP_PATH
+from naiyue_test_agent.contracts.model_settings import COMMANDS as MODEL_SETTINGS_COMMANDS
+from naiyue_test_agent.model_access.configuration import decode_model_configuration
 from naiyue_test_agent.web.schemas import ApprovalStopInput, ControlInput
 
 logger = logging.getLogger(__name__)
@@ -44,6 +48,7 @@ class CommandReceipts:
     def __init__(self, options, *, image_settings=None, ttl_seconds=None, clock=monotonic):
         from .image_requests import ImageRequests
         self.images = ImageRequests(image_settings)
+        self.model_settings_fingerprint_key = secrets.token_bytes(32)
         self.options = options
         self.entries = {}
         self.closing = False
@@ -248,11 +253,12 @@ class IdempotentCommands:
                 return await _error(error.code, error.status)(scope, receive, send)
         headers = dict(scope['headers'])
         handshake = path == '/api/v1/handshake'
+        model_command = scope['method'] == 'POST' and path in MODEL_SETTINGS_COMMANDS
         try:
             if not handshake:
                 value = headers.get(b'x-request-id', b'').decode('ascii')
                 key = str(UUID(value))
-                if key != value.lower() or (path == CACHE_CLEANUP_PATH and value != key):
+                if key != value.lower() or ((path == CACHE_CLEANUP_PATH or model_command) and value != key):
                     raise ValueError('invalid_id')
             chunks, size = [], 0
             while True:
@@ -276,7 +282,10 @@ class IdempotentCommands:
                         return {'type': 'http.request', 'body': body, 'more_body': False}
                     return await receive()
                 return await self.app(scope, handshake_receive, send)
-            data = json.loads(body) if body else None
+            if model_command and (scope.get('query_string') or lease is not None):
+                return await _error('invalid_request', 422)(scope, receive, send)
+            data = (decode_model_configuration(body.decode('utf-8')) if model_command
+                    else json.loads(body) if body else None)
             if isinstance(data, dict) and 'request_id' in data:
                 if not isinstance(data['request_id'], str) or str(UUID(data['request_id'])) != key:
                     raise ValueError('inconsistent_id')
@@ -284,9 +293,12 @@ class IdempotentCommands:
                 return await _error('image_request_header_required',422)(scope,receive,send)
             if lease is not None and (not isinstance(data,dict) or not data.get('images')):
                 return await _error('invalid_image_request',422)(scope,receive,send)
-            fingerprint = sha256(json.dumps([scope['method'], path,
+            fingerprint_input = json.dumps([scope['method'], path,
                 scope.get('query_string', b'').decode('ascii'), data],
-                sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+                sort_keys=True, ensure_ascii=False, allow_nan=False).encode()
+            fingerprint = (hmac.new(receipts.model_settings_fingerprint_key, fingerprint_input, sha256)
+                           if model_command else sha256(fingerprint_input)).hexdigest()
+            del fingerprint_input
         except (ValueError, TypeError, UnicodeError, RecursionError):
             return await _error('invalid_request_id', 422)(scope, receive, send)
 
@@ -340,6 +352,13 @@ class IdempotentCommands:
                     failure = public_error(error)
                     return await _error(failure.code, failure.status)(scope, receive, send)
         def policy(status):
+            if model_command:
+                disposition = request_state.get('receipt_policy')
+                if disposition == 'rejected' or status == 422:
+                    return 'rejected'
+                if disposition == 'recoverable' and status == 200:
+                    return 'recoverable'
+                return None
             if request_state.get('receipt_policy') == 'rejected':
                 if (recoverable_status, status) in ((202, 404), (200, 409)):
                     return 'rejected'
@@ -349,7 +368,7 @@ class IdempotentCommands:
             return None
 
         status, result_headers, content = await receipts.execute(key, fingerprint, operation, scope_id=scope_id, image_lease=lease,
-            target=(scope['method'], path) if path == CACHE_CLEANUP_PATH else None,
+            target=(scope['method'], path) if path == CACHE_CLEANUP_PATH or model_command else None,
             control=_control_command(scope['method'], parts, data), receipt_policy=policy)
         if status == 201 and scope['method'] == 'POST' and scope_id is not None and parts[5:] == ['sessions']:
             service = self.owner.state.scopes.services.get(scope_id)

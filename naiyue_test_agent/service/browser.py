@@ -3,6 +3,7 @@ from fastapi import Request
 from starlette.responses import JSONResponse
 from starlette.staticfiles import StaticFiles
 
+from naiyue_test_agent.contracts.model_settings import PATH as MODEL_SETTINGS_PATH
 from naiyue_test_agent.web.auth import authorize
 from naiyue_test_agent.web.errors import WebError
 
@@ -19,7 +20,8 @@ class BrowserBoundary:
                 if request.headers.get('host') != settings.authority:
                     raise WebError('invalid_host', 403)
                 from naiyue_test_agent.contracts.cache_cleanup import PATH
-                if scope['path'] == PATH or scope['path'].startswith(PATH + '/'):
+                if any(scope['path'] == root or scope['path'].startswith(root + '/')
+                       for root in (PATH, MODEL_SETTINGS_PATH)):
                     from .cache_cleanup import authorize_maintenance
                     authorize_maintenance(request, self.owner)
                 instance = request.headers.get('x-service-instance')

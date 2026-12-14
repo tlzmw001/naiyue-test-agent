@@ -1,0 +1,68 @@
+.dialog {
+  margin: auto; width: min(960px, 94vw); height: min(680px, 92dvh); max-height: 92dvh; padding: 0;
+  overflow: hidden; font-size: var(--fs-ui); color: var(--text); background: var(--surface);
+  border: 1px solid var(--line-strong); border-radius: var(--r-lg);
+}
+.dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.dialog::backdrop { background: var(--backdrop); }
+.dialog :is(button, input, select) { font: inherit; }
+.dialog :is(button, input:not([type=checkbox]), select) {
+  color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--r-md);
+  background: var(--surface); padding: 7px 10px; min-width: 0;
+}
+.dialog button:enabled:hover { background: var(--surface-hover); }
+.dialog button:disabled { opacity: .5; }
+.dialog input[readonly] { background: var(--surface-active); }
+.dialog small, .dialog p { color: var(--text-secondary); }
+.header, .detailHeader, .provider, .actions, .apply {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+}
+.header { border-bottom: 1px solid var(--line); padding: 16px 20px; }
+.header h2, .detailHeader h3 { margin: 0; }
+.header p { margin: 4px 0 0; }
+.body { display: grid; grid-template-columns: minmax(165px, 24%) minmax(0, 1fr); min-height: min(450px, 53dvh); overflow: hidden; }
+.navigation, .detail { min-width: 0; min-height: 0; overflow: auto; padding: 14px; }
+.navigation { border-right: 1px solid var(--line); background: var(--surface-subtle); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 12px; }
+.groups { overflow: auto; display: flex; flex-direction: column; gap: 12px; }
+.provider { padding: 4px 0; }
+.provider span, .detailHeader div { min-width: 0; overflow-wrap: anywhere; }
+.provider small { display: block; }
+.dialog .modelRow { display: flex; width: 100%; justify-content: space-between; gap: 8px; text-align: start; overflow-wrap: anywhere; border-color: transparent; }
+.modelRow small { white-space: nowrap; }
+.dialog .modelRow[aria-current=true] { background: var(--surface-active); border-color: var(--line-strong); }
+.detail { padding: 22px 26px; }
+.detailHeader { margin-bottom: 10px; align-items: start; }
+.defaultChoice { white-space: nowrap; }
+.tabs { display: flex; flex-wrap: wrap; gap: 16px; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+.dialog .tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding-inline: 2px; color: var(--text-secondary); }
+.dialog .tabs [aria-pressed=true] { border-bottom-color: var(--text); color: var(--text); font-weight: var(--fw-semibold); }
+.dialog fieldset { border: 1px solid var(--line); border-radius: var(--r-md); margin: 10px 0; padding: 12px; min-width: 0; }
+.dialog .editor { padding: 0; margin: 0; border: 0; }
+.fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; align-items: end; }
+.field { display: grid; gap: 5px; min-width: 0; overflow-wrap: anywhere; }
+.full { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.checks { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.connectionSummary { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-block: 10px; overflow-wrap: anywhere; color: var(--text-secondary); }
+.connectionSummary button { flex-shrink: 0; }
+.footer { border-top: 1px solid var(--line); padding: 10px 20px 14px; }
+.feedback p { margin: 0 0 5px; overflow-wrap: anywhere; }
+.dialog .primary:enabled:hover { background: var(--text-secondary); }
+.feedback [data-outcome=passed] strong { color: var(--success-text); }
+.feedback [role=alert], .feedback [data-outcome=failed] { color: var(--danger, var(--text)); }
+.test { display: flex; align-items: center; gap: 10px; }
+.test button, .apply button { flex-shrink: 0; }
+.dialog .primary { color: var(--on-action); background: var(--action-bg); font-weight: var(--fw-semibold); }
+.dialog .back { display: none; }
+@media (max-width: 620px) {
+  .dialog { width: min(96vw, 440px); height: 94dvh; max-height: 94dvh; }
+  .header, .detail, .footer { padding: 12px; }
+  .body { grid-template-columns: minmax(0, 1fr); }
+  .body[data-detail=true] > .navigation, .body[data-detail=false] > .detail:not(:has([role=alert], [role=status])) { display: none; }
+  .navigation { border: 0; }
+  .dialog .back { display: inline-block; margin-bottom: 10px; }
+  .fields { grid-template-columns: minmax(0, 1fr); }
+  .actions { align-items: start; flex-wrap: wrap; gap: 6px; }
+  .actions[data-detail=false] { display: none; }
+  .test { align-items: start; }
+  .apply { margin-inline-start: auto; }
+}

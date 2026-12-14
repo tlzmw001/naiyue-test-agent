@@ -15,29 +15,14 @@ function facts(value: SessionView) {
 }
 export function useConversationSync(options: Options) {
   const [failure,setFailure]=useState<{sessionId:string;message:string}|null>(null);
+  const [modelFailure, setModelFailure] = useState('');
+  const [modelSync, setModelSync] = useState<'reading' | 'failed' | 'ready'>('reading');
+  const [loadedModelsRevision, setLoadedModelsRevision] = useState(0);
+  const retryModels = useRef<() => void>(() => {});
+  const awaitingPublication = useRef(false);
   const latest = useRef(options); latest.current = options;
   const resume = useRef(false);
   const modelsRevision = useRef(0);
-  const refreshing = useRef(false);
-  const [modelRefresh, setModelRefresh] = useState({ pending: false, message: '', failed: false });
-
-  async function refreshModels() {
-    if (refreshing.current) return;
-    refreshing.current = true;
-    setModelRefresh({ pending: true, message: '', failed: false });
-    try {
-      await options.api.refreshModels();
-      window.dispatchEvent(new Event('naiyue:models-refreshed'));
-      setModelRefresh({ pending: false, message: '模型配置已刷新。', failed: false });
-      void latest.current.refreshSessions().catch(error => latest.current.onError(error));
-    } catch (error) {
-      const message = error instanceof ApiError && error.code === 'model_config_refresh_failed'
-        ? '无法刷新模型配置，请检查配置文件后重试。'
-        : error instanceof ApiError && error.code === 'model_config_refresh_busy'
-          ? '当前有会话或后台记忆任务正在运行，请结束后刷新。' : errorText(error);
-      setModelRefresh({ pending: false, message, failed: true });
-    } finally { refreshing.current = false; }
-  }
   const api = options.api, id = options.session?.session_id, active = options.active;
   useEffect(() => {
     let disposed = false;
@@ -48,25 +33,54 @@ export function useConversationSync(options: Options) {
   useEffect(() => {
     if (!active) return;
     let disposed = false;
-    function readModels() {
+    function readModels(event?: Event) {
+      if (event?.type === 'naiyue:models-refreshed') awaitingPublication.current = true;
+      setModelSync('reading');
+      setModelFailure('');
       const revision = ++modelsRevision.current;
       void api.models().then(config => {
-        if (!disposed && revision === modelsRevision.current) latest.current.onModels(config);
-      }).catch(error => { if (!disposed && revision === modelsRevision.current) latest.current.onError(error); });
+        if (disposed || revision !== modelsRevision.current) return;
+        latest.current.onModels(config);
+        awaitingPublication.current = false;
+        setLoadedModelsRevision(revision);
+        setModelSync('ready');
+        window.dispatchEvent(new Event('naiyue:runtime-models-read'));
+      }).catch(error => {
+        if (disposed || revision !== modelsRevision.current) return;
+        setModelSync('failed');
+        if (awaitingPublication.current) {
+          setModelFailure('配置已应用，模型列表读取失败。');
+          window.dispatchEvent(new Event('naiyue:runtime-models-read-failed'));
+        } else {
+          setModelFailure(error instanceof ApiError && error.code === 'model_unavailable'
+            ? '无法加载模型。请打开本机设置中的模型配置。' : errorText(error));
+        }
+      });
     }
+    retryModels.current = readModels;
     readModels();
     window.addEventListener('naiyue:models-refreshed', readModels);
-    return () => { disposed = true; window.removeEventListener('naiyue:models-refreshed', readModels); };
+    window.addEventListener('focus', readModels);
+    return () => {
+      disposed = true;
+      modelsRevision.current++;
+      window.removeEventListener('naiyue:models-refreshed', readModels);
+      window.removeEventListener('focus', readModels);
+    };
   }, [api, active]);
   useEffect(() => {
     if (!active) { resume.current = true; latest.current.onClose(); return; }
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
+    let reading = false, publishQueued = false;
     const tick = async () => {
+      reading = true;
+      const refreshForPublish = publishQueued;
+      publishQueued = false;
       let permanent = false;
       let readingStatus = false;
       try {
-        if (document.visibilityState === 'visible') {
+        if (refreshForPublish || document.visibilityState === 'visible') {
           const revision = latest.current.revision();
           if (id && latest.current.canRefresh(resume.current)) {
             readingStatus = true;
@@ -93,13 +107,29 @@ export function useConversationSync(options: Options) {
         permanent = error instanceof ApiError && ['unauthorized', 'invalid_host', 'invalid_origin',
           'service_instance_mismatch', 'session_not_found'].includes(error.code);
       } finally {
-        if (!controller.signal.aborted && !permanent) timer = setTimeout(tick, sessionSyncPollMs);
+        reading = false;
+        if (!controller.signal.aborted && !permanent) {
+          if (publishQueued) void tick();
+          else timer = setTimeout(tick, sessionSyncPollMs);
+        }
       }
     };
+    const refreshStatus = () => {
+      resume.current = true;
+      publishQueued = true;
+      clearTimeout(timer);
+      if (!reading) void tick();
+    };
+    window.addEventListener('naiyue:models-refreshed', refreshStatus);
     if (resume.current) void tick();
     else timer = setTimeout(tick, sessionSyncPollMs);
-    return () => { controller.abort(); clearTimeout(timer); };
+    return () => {
+      controller.abort(); clearTimeout(timer);
+      window.removeEventListener('naiyue:models-refreshed', refreshStatus);
+    };
   }, [api, id, active]);
-  return { refreshModels, modelRefresh, error:failure&&failure.sessionId===id?failure.message:'',
+  return { error:failure&&failure.sessionId===id?failure.message:'',
+    modelSync, modelFailure, retryModels: () => retryModels.current(),
+    canUseModels: () => active && modelSync === 'ready' && loadedModelsRevision === modelsRevision.current,
     clear:(sessionId:string)=>setFailure(current=>current?.sessionId===sessionId?null:current)};
 }

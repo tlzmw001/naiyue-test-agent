@@ -1,6 +1,6 @@
 # B云端模型配置与复验
 
-适用S05，实际协议与失败合同见[143r](specs/143r-s05-model-relay.md)。本说明不表示已经修改公司配置或完成真实供应商验收。正式云端入口切换仍在S09，本阶段用既有`nyt cloud`内部CLI/API。
+中继协议与失败合同见 [143R](specs/143r-s05-model-relay.md)。Anthropic 自定义地址的来源与代际规则见 [143BT S1](specs/143bt-01-provider-routing.md)。
 
 ## 配置放在哪里
 
@@ -20,7 +20,17 @@
 }
 ```
 
-upstreams的key必须对应原JSON里实际被模型使用且kind为openai/anthropic的provider_id；缺少或多余均拒绝。openai_compatible和ollama沿原JSON的base_url，不重复填upstreams。公网根地址必须HTTPS，HTTP仅允许显式loopback/私有IP服务。服务根不含凭证、query或fragment；任务不能指定/覆盖上游。
+每个被模型引用的连接需要一个固定上游来源。
+
+| 连接类型 | 配置位置 |
+| --- | --- |
+| `openai` | `model_proxy.upstreams` 中对应的连接 ID |
+| `openai_compatible`、`ollama` | 私有模型文件中该连接的 `base_url` |
+| `anthropic` | 任选私有模型文件的 HTTPS `base_url`，或 `model_proxy.upstreams` 中该连接的根地址 |
+
+例如连接 ID 为 `team` 时，可以在私有模型文件的 `providers.team` 写入 `"base_url": "https://gateway.example.invalid/anthropic"`，并从 `model_proxy.upstreams` 移除 `team`。沿用旧写法时省略文件里的 `base_url`，在 `upstreams.team` 填入同一个根地址。两种写法都路由到该根下的 `/v1/messages`。双填、缺失或多填未引用 ID 会在 Coordinator 启动时拒绝。公网服务使用 HTTPS，旧映射里的 HTTP 仅允许显式回环或私有 IP。服务根不得包含凭证、查询参数或片段。
+
+先升级 Coordinator 的读取版本，再使用文件内 Anthropic 地址。降级前改回旧写法或切换到兼容的私有配置文件。本机设置窗口只管理本机服务。Runner 从 Coordinator 获取任务入口与短期令牌，供应商地址和密钥由 Coordinator 管理。
 
 Coordinator启动时纯解析并校验模型/预算，不构造Agent或供应商SDK，不用一次启动预检冒充供应商已连通。配置错误会明确拒绝服务准备。没有model_proxy时，任务仍为waiting_model；开启后新任务bootstrap包含不带key和上游的模型profile，Runner用现有SDK装配catalog并在hello中报告真实模型ID。使用`cloud task show`核对runner_phase/runner_model_ids/model_profile_id，再按S07.1/S04.2b内部CLI发送原命令。
 
@@ -28,7 +38,7 @@ Coordinator启动时纯解析并校验模型/预算，不构造Agent或供应商
 
 同一代任务固定模型profile。修改模型集合、参数或固定上游后重启Coordinator，旧profile请求会明确拒绝；按143q停止/确认旧环境，再显式启动新代，才采用当前策略。不通过refresh或令牌过期重写同代profile。运行中改配置文件不自动热加载。
 
-只更换真实key、保持模型与上游策略时，重启Coordinator使用新key，profile身份保持。受限任务令牌经既有控制通道续期，Runner每次HTTP发送/SDK重试读取当前值，无需重建模型对象。旧token不能准入新请求；已经通过鉴权/额度预留的请求按其有界租约完成，出站前仍核代际/profile/任务状态。显式stop会关闭模型流并收束本轮，不重放旧工具。
+只更换真实 Key，或在两种写法间移动同一个规范化后的 Anthropic 根地址时，profile ID 保持。改变实际目标地址时 profile ID 变化，旧代可能收到 `model_profile_changed`，按既有生命周期停止旧环境后显式启动新代。受限任务令牌经既有控制通道续期，Runner每次HTTP发送/SDK重试读取当前值，无需重建模型对象。旧token不能准入新请求；已经通过鉴权/额度预留的请求按其有界租约完成，出站前仍核代际/profile/任务状态。显式stop会关闭模型流并收束本轮，不重放旧工具。
 
 任务命令能读取本任务令牌并调用允许的模型；这里保护真实key与其他任务，不承诺同UID下只有Agent进程能用令牌。上游必须是受信服务；不要让任务输入配置真实key、临时上游URL或任意HTTP头。
 

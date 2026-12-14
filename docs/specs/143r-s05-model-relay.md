@@ -20,6 +20,8 @@
 
 ## 3. 配置、所有权与模型profile
 
+143BT-S1 更新了地址来源规则，原生 Anthropic 可以在模型文件填写自定义地址。完整规则见 [143BT-S1](143bt-01-provider-routing.md)。以下保留 S05 的初始合同。
+
 CloudSettings增加可选model_proxy；其config_path必须显式指定现有schema_version=1模型JSON，禁止自动发现开发者默认模型文件。upstreams仅为原schema没有base_url的openai/anthropic配置固定服务根地址；openai_compatible/ollama沿原配置base_url，不维护第二份地址。缺必要上游或多余provider覆盖在启动时拒绝。公开端点用HTTPS；HTTP只允许显式loopback/私有IP服务。所有地址/限额走配置。
 
 提取现有读取/校验为model_access.configuration的纯解析结果；load_model_catalog保持原签名并调用同一解析与构造。Coordinator只解析，不构造SDK/图。Runner重用同一模型构造，内部连接覆盖单独传入，不放宽原用户模型配置schema。保留thinking/profile/请求超时/SDK重试/上下文/压缩限制的现有合同。

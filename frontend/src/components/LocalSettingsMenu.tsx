@@ -3,7 +3,10 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import styles from './ThemeMenu.module.css';
 import sidebar from './Sidebar.module.css';
 
-export default function LocalSettingsMenu({ openCleanup }: { openCleanup: (trigger: HTMLButtonElement) => void }) {
+export type LocalSettingsPage = 'models' | 'cleanup';
+export type OpenLocalSettings = (page: LocalSettingsPage, trigger: HTMLButtonElement, modelId?: string) => void;
+
+export default function LocalSettingsMenu({ open }: { open: OpenLocalSettings }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const activating = useRef(false);
   return <DropdownMenu.Root modal={false}>
@@ -20,9 +23,9 @@ export default function LocalSettingsMenu({ openCleanup }: { openCleanup: (trigg
         onCloseAutoFocus={event => {
           if (activating.current) { event.preventDefault(); activating.current = false; }
         }}>
-        <DropdownMenu.Item className={styles.item} onSelect={() => {
-          if (trigger.current) { activating.current = true; openCleanup(trigger.current); }
-        }}>清理缓存</DropdownMenu.Item>
+        {(['models', 'cleanup'] as const).map(page => <DropdownMenu.Item key={page} className={styles.item} onSelect={() => {
+          if (trigger.current) { activating.current = true; open(page, trigger.current); }
+        }}>{page === 'models' ? '模型配置' : '清理缓存'}</DropdownMenu.Item>)}
       </DropdownMenu.Content>
     </DropdownMenu.Portal>
   </DropdownMenu.Root>;

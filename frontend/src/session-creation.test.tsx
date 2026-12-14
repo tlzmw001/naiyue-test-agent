@@ -153,3 +153,34 @@ it('confirms the latest permission after both the original save and a user overr
   expect(vi.mocked(api.selectPermissionMode).mock.calls).toEqual([['S', 'NoAsk'], ['S', 'Default'], ['S', 'Default'], ['S', 'Default']]);
   expect(api.start).toHaveBeenCalledTimes(1); expect(api.create).toHaveBeenCalledTimes(1);
 });
+
+it('uses the newly published default when starting from a saved session', async () => {
+  const { api, view, result } = await setup();
+  vi.spyOn(api, 'prepare').mockResolvedValue(view);
+  await act(async () => { await result.current.selectSession('S'); });
+  vi.mocked(api.models).mockResolvedValue({ default_model_id: 'B', model_ids: ['A', 'B'] });
+  await act(async () => { window.dispatchEvent(new Event('naiyue:models-refreshed')); });
+  expect(result.current.session?.model_id).toBe('A');
+  await act(async () => { await result.current.newSession(); });
+  act(() => result.current.setDraft('use the new default'));
+  await act(async () => { await result.current.submit(false); });
+  expect(api.create).toHaveBeenCalledExactlyOnceWith('B', expect.any(String));
+});
+
+it('holds a draft while the published catalog is pending or unavailable', async () => {
+  const { api, result } = await setup();
+  let rejectRead!: (reason: Error) => void;
+  vi.mocked(api.models).mockImplementationOnce(() => new Promise((_, reject) => { rejectRead = reject; }))
+    .mockResolvedValue({ default_model_id: 'B', model_ids: ['A', 'B'] });
+  act(() => result.current.setDraft('keep this draft'));
+  act(() => { window.dispatchEvent(new Event('naiyue:models-refreshed')); });
+  await act(async () => { await result.current.submit(false); });
+  expect(api.create).not.toHaveBeenCalled();
+  await act(async () => { rejectRead(new TypeError('disconnected')); });
+  await act(async () => { await result.current.submit(false); });
+  expect(api.create).not.toHaveBeenCalled();
+  expect(result.current.draft).toBe('keep this draft');
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  await act(async () => { await result.current.submit(false); });
+  expect(api.create).toHaveBeenCalledExactlyOnceWith('B', expect.any(String));
+});

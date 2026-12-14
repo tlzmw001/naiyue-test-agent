@@ -92,53 +92,183 @@ it('allows other cleanup categories when a saved category becomes unavailable', 
   }
 });
 
-it('refreshes model configuration from the model menu and preserves the list on failure', async () => {
+async function openModelSettings() {
+  fireEvent.keyDown(screen.getByRole('button', { name: '本机设置' }), { key: 'ArrowDown' });
+  fireEvent.click(await screen.findByRole('menuitem', { name: '模型配置' }));
+  return screen.getByRole('dialog', { name: '模型配置' });
+}
+
+const emptySnapshot = { state: 'missing', revision: 'fixture-revision', default_model_id: null, models: [], providers: [] };
+function mockSnapshot() {
+  return vi.spyOn(globalThis, 'fetch').mockImplementation(async path => {
+    if (path === '/api/v1/models/config') return new Response(JSON.stringify(emptySnapshot));
+    return new Response(null, { status: 404 });
+  });
+}
+
+it('reloads models from settings and preserves the list on failure', async () => {
   const { root } = fixture();
+  const fetch = mockSnapshot();
   const refresh = vi.spyOn(root, 'refreshModels').mockImplementationOnce(async () => {
     const updated = { default_model_id: 'B', model_ids: ['A', 'B'] };
     vi.mocked(root.models).mockResolvedValue(updated);
     return updated;
   }).mockRejectedValueOnce(new ApiError('model_config_refresh_failed'));
-  render(<ProjectWorkspace api={root} />);
-  fireEvent.click(await screen.findByRole('button', { name: /模型与推理强度：A/ }));
-  const menu = screen.getByRole('dialog', { name: '模型与推理强度' });
-  fireEvent.click(within(menu).getByRole('button', { name: '刷新模型配置' }));
-  expect(await within(menu).findByRole('radio', { name: 'B' })).toBeTruthy();
-  expect(within(menu).getByText('模型配置已刷新。')).toBeTruthy();
-  fireEvent.click(within(menu).getByRole('button', { name: '刷新模型配置' }));
-  expect((await within(menu).findByRole('alert')).textContent).toContain('请检查配置文件');
-  expect(within(menu).getByRole('radio', { name: 'B' })).toBeTruthy();
-  expect(refresh).toHaveBeenCalledTimes(2);
+  try {
+    render(<ProjectWorkspace api={root} />);
+    const dialog = await openModelSettings();
+    const reload = await within(dialog).findByRole('button', { name: '从文件重新加载' });
+    fireEvent.click(reload);
+    await within(dialog).findByText('模型配置已刷新。');
+    fireEvent.click(reload);
+    expect((await within(dialog).findByRole('alert')).textContent).toContain('请检查配置文件');
+    fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }));
+    fireEvent.click(await screen.findByRole('button', { name: /模型与推理强度：B/ }));
+    const menu = screen.getByRole('dialog', { name: '模型与推理强度' });
+    expect(within(menu).getByRole('radio', { name: 'B' })).toBeTruthy();
+    expect(within(menu).queryByText('刷新模型配置')).toBeNull();
+    expect(refresh).toHaveBeenCalledTimes(2);
+  } finally { fetch.mockRestore(); }
 });
 
-it('keeps the latest model list when an earlier refresh returns after switching projects', async () => {
+it('keeps the latest model list when an earlier model read returns after switching projects', async () => {
   const { root, api } = fixture();
   const project = api(a);
   type Models = Awaited<ReturnType<WebApi['models']>>;
   let finishPrevious!: (value: Models) => void;
-  const previous = new Promise<Models>(resolve => { finishPrevious = resolve; });
-  vi.spyOn(root, 'refreshModels').mockReturnValue(previous);
-  vi.spyOn(project, 'refreshModels').mockImplementationOnce(async () => {
-    const latest = { default_model_id: 'A', model_ids: ['A', 'Latest'] };
-    vi.mocked(root.models).mockResolvedValue(latest);
-    vi.mocked(project.models).mockResolvedValue(latest);
-    return latest;
-  });
+  const latest = { default_model_id: 'A', model_ids: ['A', 'Latest'] };
   render(<ProjectWorkspace api={root} />);
-  async function refreshFromMenu() {
-    fireEvent.click(await screen.findByRole('button', { name: /模型与推理强度：A/ }));
-    const menu = screen.getByRole('dialog', { name: '模型与推理强度' });
-    fireEvent.click(within(menu).getByRole('button', { name: '刷新模型配置' }));
-    fireEvent.keyDown(menu, { key: 'Escape' });
-  }
-  await refreshFromMenu();
+  await screen.findByRole('button', { name: /模型与推理强度：A/ });
+  vi.mocked(root.models).mockImplementationOnce(() => new Promise(resolve => { finishPrevious = resolve; })).mockResolvedValue(latest);
+  fireEvent(window, new Event('naiyue:models-refreshed'));
   fireEvent.click(screen.getByRole('button', { name: '进入项目 A' }));
-  await refreshFromMenu();
-  await waitFor(() => expect(project.models).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(project.models).toHaveBeenCalled());
   fireEvent.click(screen.getByRole('button', { name: '进入普通对话' }));
   await act(async () => finishPrevious({ default_model_id: 'A', model_ids: ['A', 'Stale'] }));
   fireEvent.click(await screen.findByRole('button', { name: /模型与推理强度：A/ }));
   const menu = screen.getByRole('dialog', { name: '模型与推理强度' });
   expect(await within(menu).findByRole('radio', { name: 'Latest' })).toBeTruthy();
   expect(within(menu).queryByRole('radio', { name: 'Stale' })).toBeNull();
+});
+
+it('reconciles an unsaved test by its original ID after disconnect and keeps secrets out of storage', async () => {
+  const { root } = fixture();
+  const storageKey = 'naiyue.model-settings.pending';
+  sessionStorage.removeItem(storageKey);
+  let requestId = '', sends = 0, lookups = 0;
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (path, options) => {
+    if (path === '/api/v1/models/config') return new Response(JSON.stringify(emptySnapshot));
+    if (path === '/api/v1/models/config/test') {
+      sends++;
+      const body = JSON.parse(String(options?.body));
+      requestId = body.request_id;
+      expect(body.change.provider.api_key).toBe('fixture-private');
+      expect(options?.headers).toMatchObject({ 'X-Request-ID': requestId, 'X-Service-Instance': root.instanceId });
+      expect(JSON.parse(sessionStorage.getItem(storageKey)!)).toEqual({ instanceId: root.instanceId, requestId, action: 'test' });
+      throw new TypeError('disconnected');
+    }
+    if (path === '/api/v1/models/config/requests/test/' + requestId) {
+      lookups++;
+      return new Response(JSON.stringify({ error: { code: 'model_config_request_not_found' } }), { status: 404 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  try {
+    render(<ProjectWorkspace api={root} instanceId={root.instanceId} />);
+    const dialog = await openModelSettings();
+    fireEvent.change(await within(dialog).findByLabelText('服务类型'), { target: { value: 'anthropic' } });
+    fireEvent.change(within(dialog).getByLabelText('连接 ID'), { target: { value: 'team' } });
+    fireEvent.change(within(dialog).getByLabelText('API Key'), { target: { value: 'fixture-private' } });
+    fireEvent.change(within(dialog).getByLabelText('服务端模型名'), { target: { value: 'remote' } });
+    const test = within(dialog).getByRole('button', { name: '测试连接' });
+    fireEvent.click(test);
+    fireEvent.click(test);
+    expect((await within(dialog).findByRole('alert')).textContent).toContain('原请求可能已计费');
+    expect([sends, lookups]).toEqual([1, 1]);
+    expect(sessionStorage.getItem(storageKey)).toBeNull();
+    expect((within(dialog).getByLabelText('API Key') as HTMLInputElement).value).toBe('fixture-private');
+  } finally {
+    sessionStorage.removeItem(storageKey);
+    fetch.mockRestore();
+  }
+});
+
+it('does not query an unconfirmed model settings command against a replacement service', async () => {
+  const { root } = fixture();
+  const storageKey = 'naiyue.model-settings.pending';
+  const api = mockSnapshot();
+  sessionStorage.setItem(storageKey, JSON.stringify({
+    instanceId: 'previous', requestId: '33333333-3333-4333-8333-333333333333', action: 'save',
+  }));
+  try {
+    render(<ProjectWorkspace api={root} instanceId={root.instanceId} />);
+    const dialog = await openModelSettings();
+    expect((await within(dialog).findByRole('alert')).textContent).toContain('无法确认保存结果');
+    expect(api.mock.calls.some(([url]) => String(url).includes('/requests/'))).toBe(false);
+    expect(sessionStorage.getItem(storageKey)).toBeNull();
+  } finally { api.mockRestore(); sessionStorage.removeItem(storageKey); }
+});
+
+const sharedSnapshot = {
+  state: 'ready', revision: 'initial', default_model_id: 'A',
+  providers: [{ id: 'team', family: 'anthropic', base_url: null, has_key: true }],
+  models: ['A', 'B'].map(id => ({ id, entry: { provider_id: 'team', model: 'remote-' + id } })),
+};
+
+it('asks before closing a dirty configuration while its disconnected test is being reconciled', async () => {
+  const { root } = fixture();
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  const lookup = vi.fn().mockImplementation(() => new Promise(() => {}));
+  vi.spyOn(root, 'modelSettings').mockReturnValue({
+    read: vi.fn().mockResolvedValue(sharedSnapshot), submit: vi.fn().mockRejectedValue(new TypeError('offline')), lookup,
+  } as unknown as ReturnType<WebApi['modelSettings']>);
+  try {
+    render(<ProjectWorkspace api={root} instanceId={root.instanceId} />);
+    const dialog = await openModelSettings();
+    const model = await within(dialog).findByLabelText('服务端模型名');
+    fireEvent.change(model, { target: { value: 'edited-A' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '测试连接' }));
+    await within(dialog).findByText('正在核对原请求结果…');
+    fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }));
+    expect(confirm).toHaveBeenCalledOnce();
+    expect((model as HTMLInputElement).value).toBe('edited-A');
+    expect(screen.getByRole('dialog', { name: '模型配置' })).toBe(dialog);
+  } finally { sessionStorage.removeItem('naiyue.model-settings.pending'); }
+});
+
+it('shows a recovered test as the result for its original configuration after a reload', async () => {
+  const { root } = fixture();
+  const requestId = '33333333-3333-4333-8333-333333333333';
+  const submit = vi.fn();
+  const lookup = vi.fn().mockResolvedValue({
+    request_id: requestId, state: 'finished',
+    result: { request_id: requestId, outcome: 'passed', reason: 'text_received', elapsed_ms: 70 },
+  });
+  vi.spyOn(root, 'modelSettings').mockReturnValue({
+    read: vi.fn().mockResolvedValue(sharedSnapshot), submit, lookup,
+  } as unknown as ReturnType<WebApi['modelSettings']>);
+  sessionStorage.setItem('naiyue.model-settings.pending', JSON.stringify({ instanceId: root.instanceId, requestId, action: 'test' }));
+  try {
+    render(<ProjectWorkspace api={root} instanceId={root.instanceId} />);
+    const dialog = await openModelSettings();
+    const model = await within(dialog).findByLabelText('服务端模型名');
+    expect((model as HTMLInputElement).value).toBe('remote-A');
+    await within(dialog).findByText(/该结果仅对应当时提交的配置/);
+    expect(within(dialog).queryByText('测试成功')).toBeNull();
+    expect(lookup).toHaveBeenCalledExactlyOnceWith('test', requestId, expect.any(AbortSignal));
+    expect(submit).not.toHaveBeenCalled();
+  } finally { sessionStorage.removeItem('naiyue.model-settings.pending'); }
+});
+
+it('lists all models affected by changing only a shared API key', async () => {
+  const { root } = fixture();
+  vi.spyOn(root, 'modelSettings').mockReturnValue({
+    read: vi.fn().mockResolvedValue(sharedSnapshot),
+  } as unknown as ReturnType<WebApi['modelSettings']>);
+  render(<ProjectWorkspace api={root} />);
+  const dialog = await openModelSettings();
+  fireEvent.click(await within(dialog).findByRole('button', { name: '编辑连接 team' }));
+  fireEvent.click(within(dialog).getByRole('button', { name: '更换密钥' }));
+  fireEvent.change(within(dialog).getByLabelText('API Key'), { target: { value: 'fixture-replacement' } });
+  expect(within(dialog).getByText('受影响的模型：A、B')).toBeTruthy();
 });

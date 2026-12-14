@@ -15,7 +15,7 @@ from .network import client_options
 logger = logging.getLogger(__name__)
 
 
-def prepare_owned_clients(models, owned, *, http_options=None, network=None):
+def prepare_owned_clients(models, owned, *, http_options=None, network=None, observe_http=True):
     seen = set()
     for model in models:
         if id(model) in seen:
@@ -32,7 +32,11 @@ def prepare_owned_clients(models, owned, *, http_options=None, network=None):
                         timeout=original.timeout, follow_redirects=original.follow_redirects, **options)
                     setattr(model, name, sdk)
                     owned.append((sdk._client, asynchronous))
-                install_http_hooks(sdk._client, asynchronous=asynchronous)
+                # The SDK can import OLLAMA_API_KEY for any host. Our Ollama
+                # provider has no credential; the Runner adds its own per request.
+                sdk._client.headers.pop('authorization', None)
+                if observe_http:
+                    install_http_hooks(sdk._client, asynchronous=asynchronous)
             continue
         if isinstance(model, ChatOpenAI):
             sync, asynchronous = model.root_client, model.root_async_client
@@ -55,8 +59,9 @@ def prepare_owned_clients(models, owned, *, http_options=None, network=None):
         owned.append((sync_http, False))
         async_http = transport_module.AsyncClient(**options)
         owned.append((async_http, True))
-        install_http_hooks(sync_http, asynchronous=False)
-        install_http_hooks(async_http, asynchronous=True)
+        if observe_http:
+            install_http_hooks(sync_http, asynchronous=False)
+            install_http_hooks(async_http, asynchronous=True)
         sync = sync.with_options(http_client=sync_http)
         asynchronous = asynchronous.with_options(http_client=async_http)
         if isinstance(model, ChatOpenAI):

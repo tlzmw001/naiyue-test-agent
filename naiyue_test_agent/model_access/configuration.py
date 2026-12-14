@@ -6,6 +6,9 @@ import stat
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import httpx
+import idna
+
 from naiyue_test_agent.config_paths import get_models_path
 from .thinking import (MODEL_DEFAULT, THINKING_LEVELS, ThinkingSelection, native_thinking_settings,
     resolve_thinking_level, validate_supported_levels)
@@ -27,6 +30,10 @@ COMPACTION_SUMMARY_OUTPUT_METADATA_KEY = 'naiyue_compaction_summary_output'
 
 class ModelConfigError(ValueError):
     """A local model configuration cannot be used safely."""
+
+    def __init__(self, message, *, reason=None):
+        super().__init__(message)
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -65,7 +72,7 @@ def _nonempty(value, label: str) -> str:
     return value
 
 
-def _base_url(value, label: str, kind: str) -> str:
+def validate_model_base_url(value, label: str, kind: str, *, strict=False) -> str:
     url = _nonempty(value, label)
     try:
         parsed = urlsplit(url)
@@ -73,11 +80,25 @@ def _base_url(value, label: str, kind: str) -> str:
         valid = (parsed.scheme in ({'http', 'https'} if kind == 'ollama' else {'https'})
                  and parsed.hostname and not parsed.username and not parsed.password
                  and (port is None or port > 0) and not parsed.query and not parsed.fragment)
-    except ValueError:
+        if strict:
+            valid = (valid and parsed.username is None and parsed.password is None
+                     and not any(c.isspace() or ord(c) < 33 or ord(c) == 127 for c in url)
+                     and not any(c in url for c in ('?', '#', chr(92)))
+                     and not parsed.netloc.endswith(':')
+                     and not {'.', '..'}.intersection(parsed.path.split('/')))
+            if valid:
+                host = httpx.URL(url).host
+                if ':' not in host:
+                    idna.encode(host, uts46=True)
+    except (ValueError, httpx.InvalidURL, idna.IDNAError):
         valid = False
     if not valid:
-        raise ModelConfigError(f'{label} must be a valid service base_url')
+        raise ModelConfigError(f'{label} must be a valid service base_url', reason='provider_url_invalid')
     return url
+
+
+def decode_model_configuration(text):
+    return json.loads(text, object_pairs_hook=_unique_object)
 
 
 def read_model_configuration(path=None):
@@ -86,7 +107,7 @@ def read_model_configuration(path=None):
         file_stat = config_path.stat()
         if not stat.S_ISREG(file_stat.st_mode):
             raise ModelConfigError(f'{config_path}: model configuration must be a regular file')
-        data = json.loads(config_path.read_text(encoding='utf-8'), object_pairs_hook=_unique_object)
+        data = decode_model_configuration(config_path.read_text(encoding='utf-8'))
     except OSError as exc:
         raise ModelConfigError(f'{config_path}: cannot read model configuration ({type(exc).__name__})') from None
     except (UnicodeError, json.JSONDecodeError) as exc:
@@ -124,6 +145,8 @@ def parse_model_configuration(data, *, provider_connections=None):
             required, allowed = {'kind', 'base_url'}, {'kind', 'base_url'}
         elif kind == 'openai_compatible':
             required = allowed = {'kind', 'api_key', 'base_url'}
+        elif kind == 'anthropic':
+            required, allowed = {'kind', 'api_key'}, {'kind', 'api_key', 'base_url'}
         else:
             required = allowed = {'kind', 'api_key'}
         if provider_connections is not None:allowed=allowed|{'base_url'}
@@ -131,7 +154,9 @@ def parse_model_configuration(data, *, provider_connections=None):
         if 'api_key' in provider:
             _nonempty(provider['api_key'], f'providers.{provider_id}.api_key')
         if 'base_url' in provider:
-            _base_url(provider['base_url'], f'providers.{provider_id}.base_url', 'ollama' if provider_connections is not None else kind)
+            validate_model_base_url(provider['base_url'], f'providers.{provider_id}.base_url',
+                                    'ollama' if provider_connections is not None else kind,
+                                    strict=kind == 'anthropic' and provider_connections is None)
         checked_providers[provider_id] = provider
 
     built_models = {}
@@ -153,9 +178,11 @@ def parse_model_configuration(data, *, provider_connections=None):
         api = entry.get('api')
         if provider['kind'] in ('openai', 'openai_compatible'):
             if not isinstance(api, str) or api not in ('chat_completions', 'responses'):
-                raise ModelConfigError(f'models.{model_id}.api must be chat_completions or responses')
+                raise ModelConfigError(f'models.{model_id}.api must be chat_completions or responses',
+                                       reason='model_api_invalid')
         elif 'api' in entry:
-            raise ModelConfigError(f'models.{model_id}.api only applies to OpenAI adapters')
+            raise ModelConfigError(f'models.{model_id}.api only applies to OpenAI adapters',
+                                   reason='model_api_invalid')
         profile = _object(entry.get('profile', {}), f'models.{model_id}.profile', set(),
                           {'image_inputs', 'prompt_cache', 'reasoning_output', 'memory_output'})
         if 'memory_output' in profile and profile['memory_output'] not in ('text', 'json_schema', 'function_calling'):
@@ -210,7 +237,7 @@ def parse_model_configuration(data, *, provider_connections=None):
                 or summary_output_tokens > reserve_tokens):
             raise ModelConfigError(
                 f'models.{model_id}.compaction_summary_output_tokens must be '
-                'positive and within output/reserve limits'
+                'positive and within output/reserve limits', reason='compaction_limit_invalid'
             )
         summary_output_metadata = {
             'tokens': summary_output_tokens,
@@ -267,17 +294,18 @@ def parse_model_configuration(data, *, provider_connections=None):
             try:
                 supported = validate_supported_levels(thinking['supported_levels'])
             except ValueError as exc:
-                raise ModelConfigError(f'models.{model_id}.thinking.{exc}') from None
+                raise ModelConfigError(f'models.{model_id}.thinking.{exc}', reason='thinking_levels_invalid') from None
             requested = thinking['default_level']
             if not isinstance(requested, str) or requested not in (*THINKING_LEVELS, MODEL_DEFAULT):
-                raise ModelConfigError(f'models.{model_id}.thinking.default_level is invalid')
+                raise ModelConfigError(f'models.{model_id}.thinking.default_level is invalid',
+                                       reason='thinking_levels_invalid')
             try:
                 for level in supported:
                     native_thinking_settings(provider['kind'], level)
                 selected = resolve_thinking_level(requested, supported)
                 native_settings = native_thinking_settings(provider['kind'], selected)
             except ValueError as exc:
-                raise ModelConfigError(f'models.{model_id}.thinking: {exc}') from None
+                raise ModelConfigError(f'models.{model_id}.thinking: {exc}', reason='thinking_levels_invalid') from None
             selection = ThinkingSelection(requested, selected, native_settings)
             thinking_capabilities[model_id] = {'kind': provider['kind'], 'levels': supported}
         built_models[model_id] = dict(kind=provider['kind'], model_name=model_name, provider=provider,

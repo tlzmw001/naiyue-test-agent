@@ -67,7 +67,9 @@ nyt --version
 
 默认配置文件为 `~/.naiyue-test-agent/models.json`；Windows 对应 `%USERPROFILE%\.naiyue-test-agent\models.json`。也可以用 `--config` 指定文件。
 
-编辑并保存该文件后，可以在网页左上角打开模型菜单，点击「刷新模型配置」。刷新成功后，后续请求使用新配置。如果配置读取失败，服务会保留上一次可用配置。有会话或后台记忆任务正在运行时，可等待结束后重新点击。若旧会话所选模型或推理档位已失效，可以在模型菜单改选后继续。
+在网页左下角打开「本机设置 → 模型配置」，可以新增或编辑 OpenAI、Anthropic、Ollama 的服务连接和模型。「测试连接」会发送一条短文本，可能产生费用，草稿仍需点击「保存并应用」。保存成功后，本机各项目的后续模型请求使用新配置，无需重启。左上角用于切换当前会话的模型和推理强度。
+
+手工编辑配置文件后，在模型配置窗口点「从文件重新加载」。运行或后台记忆任务占用模型时，等任务结束再操作。保存后模型列表读取失败时，可以在聊天页面重新读取列表。旧会话的模型或档位失效时，从左上角改选后继续。详见[模型配置操作说明](docs/web-chat.md#本机模型配置)。
 
 以下为兼容 OpenAI 接口的配置示例，请替换地址、密钥和模型名称：
 
@@ -92,7 +94,7 @@ nyt --version
 }
 ```
 
-支持 OpenAI、兼容 OpenAI 的接口、Anthropic 和 Ollama。OpenAI / 兼容接口的 `api` 可选 `chat_completions` 或 `responses`，须与服务能力一致。
+OpenAI 的 `api` 可选 `chat_completions` 或 `responses`，须与服务能力一致。留空使用 SDK 默认地址，自定义地址沿用 `openai_compatible` 文件类型。Anthropic 可用 SDK 默认地址或配置 HTTPS 根地址，固定使用 Messages。Ollama 需要服务根地址。旧的 v1 文件可直接读取。较早的解析器会拒绝带 Anthropic 自定义地址的新文件，降级时请使用兼容文件。
 
 思考、视觉能力、工具参数流式及超时配置见[模型配置示例](https://github.com/tlzmw001/naiyue-test-agent/blob/main/docs/examples/models.example.json)；工具、权限、代理、后台任务、图片额度和沙箱模板见[应用设置示例](https://github.com/tlzmw001/naiyue-test-agent/blob/main/docs/examples/settings.example.toml)。凭证由用户自行配置，不随安装包提供。
 

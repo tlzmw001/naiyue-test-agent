@@ -14,6 +14,7 @@ export function useConversation(api: WebApi, active = true) {
   const [models, setModels] = useState<string[]>([]);
   const [model, setModel] = useState('');
   const defaultModel = useRef('');
+  const draftModelChoice = useRef<string | undefined>(undefined);
   const [thinkingOptions, setThinkingOptions] = useState<Record<string, ThinkingOptions>>({});
   const [session, setSession] = useState<SessionView | null>(null);
   const history = useMessageHistory(api);
@@ -70,10 +71,12 @@ export function useConversation(api: WebApi, active = true) {
       imageInputs.configure(config);
       setModels(config.model_ids);
       setThinkingOptions(config.thinking_options ?? {});
-      const previousDefault = defaultModel.current;
       defaultModel.current = config.default_model_id;
-      if (selected.current === 'new') {
-        const next = config.model_ids.includes(model) && model !== previousDefault ? model : config.default_model_id;
+      if (selected.current === 'new' && !creation.locked) {
+        if (draftModelChoice.current && !config.model_ids.includes(draftModelChoice.current)) {
+          draftModelChoice.current = undefined;
+        }
+        const next = draftModelChoice.current ?? config.default_model_id;
         const level = creation.controls.thinking_level;
         if (next !== model || level && level !== 'model_default' && !config.thinking_options?.[next]?.supported_levels.includes(level)) {
           creation.modelChanged();
@@ -220,10 +223,15 @@ export function useConversation(api: WebApi, active = true) {
     if (busySend.current || selectionPending.current || creation.locked || !model) return;
     setNotice('');
     try {
-      if (selected.current !== 'new' && !draftRef.current.new) writeDraft(draftRef.current[selected.current] ?? '', 'new');
+      const fromSavedSession = selected.current !== 'new';
+      if (fromSavedSession && !draftRef.current.new) writeDraft(draftRef.current[selected.current] ?? '', 'new');
       subscription.current?.abort(); history.reset(); selectionGeneration.current++; controlsRevision.current++;
       selected.current = 'new'; currentRun.current = null; setSession(null); setRun(null); setConnection(null); setStopping(false);
-      if (!models.includes(model)) setModel(defaultModel.current);
+      if (fromSavedSession || !models.includes(model)) {
+        draftModelChoice.current = undefined;
+        creation.modelChanged();
+        setModel(defaultModel.current);
+      }
       await refreshSessions();
     } catch (error) { setNotice(errorText(error));  }
   }
@@ -280,7 +288,13 @@ export function useConversation(api: WebApi, active = true) {
 
   async function selectModel(value: string) {
     if (busySend.current || changingModel || selectionPending.current || recovering || session?.recovery || (!session && creation.locked)) return;
-    if (!session) { creation.modelChanged(); setModel(value); return; }
+    if (!statusSync.canUseModels()) return;
+    if (!session) {
+      creation.modelChanged();
+      draftModelChoice.current = value;
+      setModel(value);
+      return;
+    }
     const sid = session.session_id;
     creation.override(sid, { thinking_level: undefined });
     controlsRevision.current++;
@@ -358,12 +372,17 @@ export function useConversation(api: WebApi, active = true) {
     } finally { busySend.current = false; setChangingControls(false); }
   }
 
-  const { submit, stop } = createConversationSubmit({ stopping, setStopping, pendingStop, busySend, selectionPending, activeRef, model, session, selected, draftRef, pendingRef,
+  const submission = createConversationSubmit({ stopping, setStopping, pendingStop, busySend, selectionPending, activeRef, model, session, selected, draftRef, pendingRef,
     currentRun, stoppedMode, writeDraft, writePending, setNotice, setSubmitting, setLastSubmission, setSession,
     creation, imageInputs, api, applySession, display, watch, refreshSessions, refreshSession, draftState });
 
+  const stop = submission.stop;
+  async function submit(followUp: boolean, retryUncertain = false) {
+    if (statusSync.canUseModels()) await submission.submit(followUp, retryUncertain);
+  }
+
   async function regenerate() {
-    if (busySend.current || !session?.can_run || !session.last_reply_id || selectionPending.current) return;
+    if (!statusSync.canUseModels() || busySend.current || !session?.can_run || !session.last_reply_id || selectionPending.current) return;
     if (!window.confirm('将重新执行最后一次任务。工作区文件不会回滚，工具可能再次执行。继续吗？')) return;
     const sid = session.session_id, generation = ++selectionGeneration.current;
     busySend.current = true; setSubmitting(true); subscription.current?.abort(); history.cancel();
@@ -382,7 +401,7 @@ export function useConversation(api: WebApi, active = true) {
   }
 
   async function compact() {
-    if (busySend.current || selectionPending.current || changingModel) return;
+    if (!statusSync.canUseModels() || busySend.current || selectionPending.current || changingModel) return;
     const sid = selected.current;
     if (!session || !session.can_run || session.busy || currentRun.current?.status === 'running') {
       setNotice('压缩需要已有会话处于空闲状态，并先处理待审批或恢复事项。'); return;
@@ -464,9 +483,10 @@ export function useConversation(api: WebApi, active = true) {
     finally { busySend.current = false; setSubmitting(false); }
   }
   const id = selected.current;
-  return { imageInputs, models, model, thinkingOptions, refreshModels: statusSync.refreshModels, modelRefresh: statusSync.modelRefresh, sessions, session, messages, run, notice:statusSync.error||notice,
+  return { imageInputs, models, model, thinkingOptions, sessions, session, messages, run, notice:statusSync.error||notice,
     materialInputs: { current: draftState.materialRef.current[id] ?? [], remove: (materialId: string) =>
       draftState.writeMaterials((draftState.materialRef.current[id] ?? []).filter(item => item.material_id !== materialId), id) },
+    modelSync: statusSync.modelSync, modelFailure: statusSync.modelFailure, retryModels: statusSync.retryModels,
     statusSyncError:statusSync.error, lastSubmission, listing, creation,
     connection: connection?.session_id === id && connection.run_id === run?.run_id ? connection : null, submitting, stopping, changingModel, changingControls, selectingSession, recovering,
     history: { ...history.pagination, loadOlder: history.loadOlder, disabled: selectingSession },
